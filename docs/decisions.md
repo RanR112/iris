@@ -44,11 +44,11 @@ Keputusan di bawah ini mengikuti `Rancangan Awal.md` dan disesuaikan dengan kond
 
 ## ADR-006 — Hanya jalur provider resmi
 
-**Keputusan:** Provider yang diimplementasikan: echo lokal, OpenCode CLI, dan OpenAI-compatible API dengan API key dari environment. Tidak ada otomasi web gratis, scraping, atau reuse cookie/session.
+**Keputusan:** Provider yang diimplementasikan: echo lokal, OpenCode CLI, Codex CLI (`codex exec --json`, sandbox read-only), OpenAI-compatible API, dan Google Gemini API (`generateContent`). API key dibaca dari environment variable atau Windows Credential Manager. Tidak ada otomasi web gratis, scraping, atau reuse cookie/session.
 
-**Alasan:** Menghormati ToS dan mengurangi risiko keamanan/blocking. Detail kelayakan ada di `docs/provider-feasibility.md`.
+**Alasan:** Menghormati ToS dan mengurangi risiko keamanan/blocking. Detail kelayakan dan referensi dokumentasi resmi ada di `docs/provider-feasibility.md`.
 
-**Konsekuensi:** Provider web/desktop proprietary (Claude web, ChatGPT web, Gemini web) belum terhubung langsung; jalur resmi yang tersedia adalah MCP (Claude Desktop) dan API/CLI resmi.
+**Konsekuensi:** Provider web/desktop proprietary (Claude web, ChatGPT web, Gemini web) belum terhubung langsung; jalur resmi yang tersedia adalah MCP (Claude Desktop), API resmi, dan CLI agen resmi. Error adapter dinormalisasi ke kategori tetap, dan usage yang dilaporkan API dicatat di `provider_usage`.
 
 ## ADR-007 — Event queue persisten untuk sinkronisasi lintas proses
 
@@ -64,7 +64,7 @@ Keputusan di bawah ini mengikuti `Rancangan Awal.md` dan disesuaikan dengan kond
 
 **Alasan:** Sederhana, transparan, mudah diisolasi di test/E2E.
 
-**Konsekuensi:** Config belum terenkripsi; jangan pernah menaruh API key langsung di `config.toml` (gunakan env var).
+**Konsekuensi:** Config belum terenkripsi; jangan pernah menaruh API key langsung di `config.toml` (gunakan env var atau Windows Credential Manager lewat Settings). Field `providers` baru memiliki `#[serde(default)]` sehingga config lama tetap kompatibel.
 
 ## ADR-009 — Pemisahan crate menghindari dependency cycle
 
@@ -73,3 +73,19 @@ Keputusan di bawah ini mengikuti `Rancangan Awal.md` dan disesuaikan dengan kond
 **Alasan:** Batas tanggung jawab jelas, memudahkan test unit per crate dan mencegah coupling UI ke SQL.
 
 **Konsekuensi:** Beberapa re-export diperlukan (`iris_common`, `ToolRequestResult`).
+
+## ADR-010 — Windows Credential Manager untuk API key
+
+**Keputusan:** API key provider disimpan lewat crate `keyring` 3.x (`windows-native`) di Windows Credential Manager dengan service `Iris` dan username `provider:<provider_id>:api_key`. `iris-platform` mendefinisikan trait `CredentialStore` (implementasi platform + in-memory untuk test). Resolusi key: environment variable lebih dulu, lalu Credential Manager. UI Settings menyediakan simpan/hapus key (input ter-mask) dan menampilkan status tanpa pernah membaca balik secret ke UI. Tabel `accounts` hanya mencatat metadata `connected`/`disconnected`.
+
+**Alasan:** Secret tidak boleh masuk `config.toml`, SQLite, log, atau event. Credential Manager memakai perlindungan OS untuk kredensial per-user Windows, tanpa menambah dependency login web yang berisiko ToS.
+
+**Konsekuensi:** Aplikasi terikat pada user Windows yang sama; key tidak ikut tersinkron ke mesin lain. Login web/OAuth end-to-end di dalam Iris tetap pekerjaan lanjutan.
+
+## ADR-011 — Usage tracking SQLite & error provider ternormalisasi
+
+**Keputusan:** Migrasi `0002_provider_usage.sql` menambah tabel `provider_usage`. Adapter menormalisasi usage API menjadi `prompt_tokens`, `completion_tokens`, `total_tokens`, dan `provider_raw`; `IrisCore::send_message` menyimpan baris usage setelah pesan assistant tersimpan. Semua kegagalan adapter dipetakan ke `ProviderError` dengan kategori stabil (`auth`, `rate_limited`, `quota_exceeded`, `not_found`, `network`, `timeout`, `command`, `invalid_response`, `http`, `io`, dll.) dan penanda `is_retryable()`.
+
+**Alasan:** Memberi visibilitas biaya/kuota tanpa memanggil API tambahan, serta menyatukan penanganan error lintas provider.
+
+**Konsekuensi:** Usage hanya tersedia untuk provider yang melaporkannya (OpenAI-compatible, Gemini, Codex JSONL); echo dan OpenCode CLI tidak menghasilkan baris usage. Data usage adalah metadata lokal dan belum dienkripsi at-rest.

@@ -13,6 +13,7 @@ pub mod memory;
 pub mod messages;
 pub mod providers;
 pub mod tools;
+pub mod usage;
 
 pub use conversations::NewInitialMessage;
 
@@ -32,7 +33,13 @@ pub enum DbError {
 
 pub type Result<T> = std::result::Result<T, DbError>;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../../../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../../../migrations/0001_init.sql")),
+    (
+        2,
+        include_str!("../../../migrations/0002_provider_usage.sql"),
+    ),
+];
 
 #[derive(Clone)]
 pub struct Database {

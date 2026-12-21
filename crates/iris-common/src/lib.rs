@@ -11,6 +11,6 @@ pub use config::{
 pub use ids::{new_id, now_ms};
 pub use models::{
     Approval, ApprovalStatus, BridgeEvent, Conversation, ConversationLink, EventStatus, MemoryItem,
-    MemoryScope, Message, ProviderAccount, ProviderDescriptor, Role, ToolExecution,
-    ToolExecutionStatus,
+    MemoryScope, Message, ProviderAccount, ProviderDescriptor, ProviderUsageRecord,
+    ProviderUsageSummary, Role, ToolExecution, ToolExecutionStatus,
 };

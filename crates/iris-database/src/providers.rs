@@ -118,4 +118,37 @@ impl Database {
             .optional()?;
         Ok(account)
     }
+
+    /// Record/update the metadata row for a provider API key stored in the
+    /// platform credential manager. The secret itself never reaches SQLite.
+    pub fn upsert_credential_account(
+        &self,
+        provider_id: &str,
+        connected: bool,
+    ) -> Result<ProviderAccount> {
+        let id = format!("acct_{provider_id}_credential");
+        let label = "API key (Windows Credential Manager)";
+        let status = if connected {
+            "connected"
+        } else {
+            "disconnected"
+        };
+        let now = now_ms();
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO accounts (id, provider_id, label, connection_status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                label = excluded.label,
+                connection_status = excluded.connection_status",
+            params![id, provider_id, label, status, now],
+        )?;
+        Ok(ProviderAccount {
+            id,
+            provider_id: provider_id.to_string(),
+            label: label.to_string(),
+            connection_status: status.to_string(),
+            created_at: now,
+        })
+    }
 }

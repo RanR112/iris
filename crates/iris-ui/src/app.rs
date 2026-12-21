@@ -6,7 +6,7 @@ use iris_common::{
     Approval, Conversation, IrisConfig, Message, PermissionAction, ProviderDescriptor, Role,
     ToolExecution,
 };
-use iris_core::{IrisCore, SendMessageOutcome, ToolInfo, ToolRequestResult};
+use iris_core::{IrisCore, ProviderReport, SendMessageOutcome, ToolInfo, ToolRequestResult};
 
 use crate::theme;
 
@@ -37,7 +37,10 @@ pub struct IrisApp {
     input: String,
     selected_provider: String,
     providers: Vec<ProviderDescriptor>,
+    provider_reports: Vec<ProviderReport>,
     view: View,
+    openai_key_input: String,
+    gemini_key_input: String,
 
     send_rx: Option<Receiver<Result<SendMessageOutcome, String>>>,
     sending_conversation: Option<String>,
@@ -98,7 +101,10 @@ impl IrisApp {
             input: String::new(),
             selected_provider,
             providers: Vec::new(),
+            provider_reports: Vec::new(),
             view: View::Chat,
+            openai_key_input: String::new(),
+            gemini_key_input: String::new(),
             send_rx: None,
             sending_conversation: None,
             tool_rx: None,
@@ -162,7 +168,16 @@ impl IrisApp {
             self.last_message_count = self.messages.len();
             self.scroll_to_bottom = true;
         }
-        self.providers = self.core.provider_descriptors();
+        match self.core.provider_reports() {
+            Ok(reports) => {
+                self.providers = reports.iter().map(|r| r.descriptor.clone()).collect();
+                self.provider_reports = reports;
+            }
+            Err(e) => {
+                self.set_error(e);
+                self.providers = self.core.provider_descriptors();
+            }
+        }
         if !self
             .providers
             .iter()
@@ -325,6 +340,26 @@ impl IrisApp {
                 self.settings = self.core.config().clone();
                 self.roots_text = self.settings.workspace.roots.join("\n");
                 self.set_notice("Konfigurasi disimpan dan diterapkan.");
+                self.refresh();
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    fn save_credential(&mut self, provider_id: &str, api_key: &str) {
+        match self.core.store_provider_credential(provider_id, api_key) {
+            Ok(()) => {
+                self.set_notice("API key disimpan di Windows Credential Manager.");
+                self.refresh();
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    fn remove_credential(&mut self, provider_id: &str) {
+        match self.core.remove_provider_credential(provider_id) {
+            Ok(()) => {
+                self.set_notice("API key dihapus dari Windows Credential Manager.");
                 self.refresh();
             }
             Err(e) => self.set_error(e),
@@ -1100,8 +1135,15 @@ impl IrisApp {
         let mut settings = self.settings.clone();
         let mut roots_text = self.roots_text.clone();
         let providers = self.providers.clone();
+        let reports = self.provider_reports.clone();
+        let mut openai_key_input = self.openai_key_input.clone();
+        let mut gemini_key_input = self.gemini_key_input.clone();
         let mut save = false;
         let mut autostart_toggle = false;
+        let mut save_openai_key = false;
+        let mut remove_openai_key = false;
+        let mut save_gemini_key = false;
+        let mut remove_gemini_key = false;
 
         ScrollArea::vertical()
             .id_salt("settings_scroll")
@@ -1173,23 +1215,35 @@ impl IrisApp {
                             ui.label("Provider default");
                             egui::ComboBox::from_id_salt("settings_provider")
                                 .selected_text(settings.active_provider.clone())
-                                .width(260.0)
+                                .width(280.0)
                                 .show_ui(ui, |ui| {
                                     for p in &providers {
                                         ui.selectable_value(
                                             &mut settings.active_provider,
                                             p.id.clone(),
-                                            format!("{} ({})", p.name, p.status),
+                                            format!("{} ({})", p.name, provider_status_label(&p.status)),
                                         );
                                     }
                                 });
                         });
-                        ui.label(RichText::new("OpenCode command").small().color(theme::MUTED));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut settings.providers.opencode_command)
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.label(RichText::new("OpenAI-compatible base URL (official API path)").small().color(theme::MUTED));
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("OpenCode command").small().color(theme::MUTED));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut settings.providers.opencode_command)
+                                        .desired_width(240.0),
+                                );
+                            });
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Codex CLI command").small().color(theme::MUTED));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut settings.providers.codex_command)
+                                        .desired_width(240.0),
+                                );
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("OpenAI-compatible base URL (jalur API resmi)").small().color(theme::MUTED));
                         ui.add(
                             egui::TextEdit::singleline(&mut settings.providers.openai_base_url)
                                 .desired_width(f32::INFINITY),
@@ -1204,12 +1258,133 @@ impl IrisApp {
                                 ui.add(egui::TextEdit::singleline(&mut settings.providers.openai_api_key_env).desired_width(220.0));
                             });
                         });
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Gemini API base URL (Google AI for Developers)").small().color(theme::MUTED));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut settings.providers.gemini_base_url)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Model").small().color(theme::MUTED));
+                                ui.add(egui::TextEdit::singleline(&mut settings.providers.gemini_model).desired_width(220.0));
+                            });
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("API key env var").small().color(theme::MUTED));
+                                ui.add(egui::TextEdit::singleline(&mut settings.providers.gemini_api_key_env).desired_width(220.0));
+                            });
+                        });
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Iris tidak mengekstrak cookie/session web. Provider gratis hanya lewat jalur resmi yang didukung.")
+                            RichText::new("Iris tidak mengekstrak cookie/session web. Provider gratis hanya lewat jalur resmi yang didukung (MCP, CLI agent, atau API resmi).")
                                 .small()
                                 .color(theme::MUTED),
                         );
+                    });
+
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Kredensial Provider & Status").strong());
+                        ui.label(
+                            RichText::new("API key disimpan di Windows Credential Manager (service 'Iris'), tidak pernah ditulis ke config.toml atau SQLite. Env var tetap diprioritaskan bila diatur.")
+                                .small()
+                                .color(theme::MUTED),
+                        );
+                        ui.add_space(4.0);
+                        for report in &reports {
+                            let ready = report.descriptor.status == "ready";
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&report.descriptor.name).strong());
+                                ui.label(
+                                    RichText::new(provider_status_label(&report.descriptor.status))
+                                        .small()
+                                        .color(if ready { theme::SUCCESS } else { theme::MUTED }),
+                                );
+                                ui.label(
+                                    RichText::new(format!("· auth: {}", auth_kind_label(&report.auth_kind)))
+                                        .small()
+                                        .color(theme::MUTED),
+                                );
+                            });
+                            ui.label(
+                                RichText::new(&report.descriptor.description)
+                                    .small()
+                                    .color(theme::MUTED),
+                            );
+                            let capabilities = report.descriptor.capabilities.join(", ");
+                            let usage = if report.usage.requests > 0 {
+                                format!(
+                                    "Usage: {} request · {} prompt + {} completion = {} token",
+                                    report.usage.requests,
+                                    report.usage.prompt_tokens,
+                                    report.usage.completion_tokens,
+                                    report.usage.total_tokens
+                                )
+                            } else {
+                                "Usage: belum ada data token".to_string()
+                            };
+                            ui.label(
+                                RichText::new(format!("Kemampuan: {capabilities} · {usage}"))
+                                    .small()
+                                    .color(theme::MUTED),
+                            );
+                            if let Some(env) = &report.env_var {
+                                let env_state = if report.env_configured {
+                                    "terdeteksi"
+                                } else {
+                                    "belum diatur"
+                                };
+                                let cred_state = if report.credential_stored {
+                                    "tersimpan"
+                                } else {
+                                    "belum ada"
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Env {env}: {env_state} · Credential Manager: {cred_state}"
+                                    ))
+                                    .small()
+                                    .color(theme::MUTED),
+                                );
+                            }
+                            let is_openai = report.descriptor.id == "openai-compatible";
+                            let is_gemini = report.descriptor.id == "google-gemini";
+                            if is_openai || is_gemini {
+                                let (input, save_flag, remove_flag) = if is_openai {
+                                    (&mut openai_key_input, &mut save_openai_key, &mut remove_openai_key)
+                                } else {
+                                    (&mut gemini_key_input, &mut save_gemini_key, &mut remove_gemini_key)
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(input)
+                                            .password(true)
+                                            .hint_text("Tempel API key...")
+                                            .desired_width(250.0),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            !input.trim().is_empty(),
+                                            egui::Button::new("Simpan ke Credential Manager"),
+                                        )
+                                        .clicked()
+                                    {
+                                        *save_flag = true;
+                                    }
+                                    if report.credential_stored && ui.button("Hapus").clicked() {
+                                        *remove_flag = true;
+                                    }
+                                });
+                            }
+                            ui.separator();
+                        }
                     });
 
                 ui.add_space(10.0);
@@ -1269,8 +1444,26 @@ impl IrisApp {
 
         self.settings = settings;
         self.roots_text = roots_text;
+        self.openai_key_input = openai_key_input.clone();
+        self.gemini_key_input = gemini_key_input.clone();
         if save {
             self.save_settings();
+        }
+        if save_openai_key {
+            self.save_credential("openai-compatible", openai_key_input.trim());
+            self.openai_key_input.clear();
+        }
+        if remove_openai_key {
+            self.remove_credential("openai-compatible");
+            self.openai_key_input.clear();
+        }
+        if save_gemini_key {
+            self.save_credential("google-gemini", gemini_key_input.trim());
+            self.gemini_key_input.clear();
+        }
+        if remove_gemini_key {
+            self.remove_credential("google-gemini");
+            self.gemini_key_input.clear();
         }
         if autostart_toggle {
             self.toggle_autostart();
@@ -1434,6 +1627,29 @@ fn truncate_chars(text: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+fn provider_status_label(status: &str) -> String {
+    if status == "ready" {
+        "siap".to_string()
+    } else if status == "not_installed" {
+        "belum terpasang".to_string()
+    } else if let Some(env) = status.strip_prefix("needs_api_key:") {
+        format!("butuh API key ({env})")
+    } else {
+        status.to_string()
+    }
+}
+
+fn auth_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "none" => "tanpa akun",
+        "cli" => "login CLI",
+        "env" => "environment variable",
+        "credential_manager" => "Windows Credential Manager",
+        "missing" => "belum diatur",
+        _ => "tidak diketahui",
+    }
 }
 
 fn status_color(status: &str) -> Color32 {

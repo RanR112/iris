@@ -51,19 +51,29 @@ impl Default for PermissionConfig {
 pub struct ProvidersConfig {
     /// Executable used by the OpenCode external runtime adapter.
     pub opencode_command: String,
+    /// Executable used by the Codex CLI runtime adapter.
+    pub codex_command: String,
     /// Optional OpenAI-compatible endpoint (official API/SDK path only).
     pub openai_base_url: String,
     pub openai_model: String,
     pub openai_api_key_env: String,
+    /// Official Gemini API endpoint (Google AI for Developers).
+    pub gemini_base_url: String,
+    pub gemini_model: String,
+    pub gemini_api_key_env: String,
 }
 
 impl Default for ProvidersConfig {
     fn default() -> Self {
         Self {
             opencode_command: "opencode".to_string(),
+            codex_command: "codex".to_string(),
             openai_base_url: "https://api.openai.com/v1".to_string(),
             openai_model: "gpt-4o-mini".to_string(),
             openai_api_key_env: "OPENAI_API_KEY".to_string(),
+            gemini_base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),
+            gemini_model: "gemini-2.5-flash".to_string(),
+            gemini_api_key_env: "GEMINI_API_KEY".to_string(),
         }
     }
 }

@@ -34,8 +34,9 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
    - Instruksi server MCP melarang model menganggap isi percakapan sebagai izin melewati policy.
 
 6. **Provider & kredensial**
-   - Tidak ada ekstraksi cookie/session token web.
-   - API key `openai-compatible` dibaca dari environment variable (`OPENAI_API_KEY` default) pada saat request; tidak ditulis ke `config.toml` atau database.
+   - Tidak ada ekstraksi cookie/session token web; integrasi hanya lewat MCP, CLI agen resmi (OpenCode/Codex), atau API resmi (OpenAI-compatible/Gemini).
+   - API key `openai-compatible` dan `google-gemini` dibaca dari environment variable lebih dulu, lalu Windows Credential Manager (service `Iris`, username `provider:<id>:api_key`). Key dapat disimpan/dihapus dari Settings; input UI ter-mask dan secret tidak pernah dibaca balik ke UI, ditulis ke `config.toml`/SQLite, atau dimasukkan ke log/event. Tabel `accounts` hanya menyimpan status `connected`/`disconnected`.
+   - Adapter CLI (OpenCode/Codex) hanya menjalankan executable yang terpasang dan login oleh pengguna; Codex dipaksa `--sandbox read-only` dan prompt dikirim via stdin.
 
 7. **Idempotensi & audit**
    - `idempotency_key` unik mencegah duplikasi pesan/tool/event saat retry.
@@ -43,8 +44,8 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
 
 ## Batasan & Pekerjaan Lanjutan
 
-- Database SQLite dan `config.toml` belum dienkripsi at-rest; lindungi folder `%APPDATA%\Iris` dengan izin NTFS/DPAPI.
-- Kredensial provider belum disimpan di Windows Credential Manager/DPAPI (fitur login akun resmi belum ada).
+- Database SQLite dan `config.toml` belum dienkripsi at-rest; lindungi folder `%APPDATA%\Iris` dengan izin NTFS/DPAPI. Metadata usage (`provider_usage`) dan riwayat chat tersimpan polos di SQLite.
+- API key sudah memakai Windows Credential Manager, tetapi belum ada login web/OAuth end-to-end di dalam aplikasi (akun CLI tetap login lewat tool masing-masing).
 - Belum ada rate limiting/allowlist perintah PowerShell; saat ini mengandalkan approval manusia + timeout.
 - Belum ada signing binary/installer; distribusi release perlu code signing.
 - Named pipe mengandalkan ACL default Windows untuk user yang sama; hardening ACL tambahan dapat ditambahkan di tahap service.

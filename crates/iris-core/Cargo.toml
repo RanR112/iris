@@ -12,6 +12,7 @@ iris-memory = { path = "../iris-memory" }
 iris-orchestrator = { path = "../iris-orchestrator" }
 iris-permissions = { path = "../iris-permissions" }
 iris-providers = { path = "../iris-providers" }
+iris-platform = { path = "../iris-platform" }
 iris-tools = { path = "../iris-tools" }
 serde.workspace = true
 serde_json.workspace = true

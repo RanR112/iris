@@ -248,3 +248,28 @@ pub struct ProviderAccount {
     pub connection_status: String,
     pub created_at: i64,
 }
+
+/// One recorded provider request with normalized token usage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderUsageRecord {
+    pub id: String,
+    pub provider_id: String,
+    pub conversation_id: Option<String>,
+    pub message_id: Option<String>,
+    pub model: Option<String>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub total_tokens: Option<i64>,
+    pub raw_usage: Option<Value>,
+    pub created_at: i64,
+}
+
+/// Aggregated usage for a provider, as reported by provider APIs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProviderUsageSummary {
+    pub requests: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+    pub last_used_at: Option<i64>,
+}

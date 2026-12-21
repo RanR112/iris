@@ -2,12 +2,13 @@
 //! desktop UI, Iris Bridge, and the MCP server.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use iris_common::{
     Approval, BridgeEvent, Conversation, ConversationLink, EventStatus, IrisConfig, IrisPaths,
-    MemoryItem, MemoryScope, Message, PermissionAction, ProviderDescriptor, Role, ToolExecution,
-    load_config, paths, save_config,
+    MemoryItem, MemoryScope, Message, PermissionAction, ProviderDescriptor, ProviderUsageSummary,
+    Role, ToolExecution, load_config, paths, save_config,
 };
 use iris_database::Database;
 use iris_memory::MemoryService;
@@ -15,6 +16,7 @@ use iris_orchestrator::{
     ContextBuilder, ConversationContext, ConversationService, NewMessage, SearchHit, ToolService,
 };
 use iris_permissions::PermissionManager;
+use iris_platform::{CredentialStore, WindowsCredentialStore, provider_api_key_entry};
 use iris_providers::{ProviderRegistry, ProviderResponse};
 use iris_tools::{ToolDescriptor, ToolRegistry};
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,19 @@ pub struct SendMessageOutcome {
     pub response: ProviderResponse,
 }
 
+/// Provider status for Settings UI. Secrets are never included; only whether
+/// an environment variable or Credential Manager entry is present.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderReport {
+    pub descriptor: ProviderDescriptor,
+    /// `none`, `cli`, `env`, `credential_manager`, or `missing`.
+    pub auth_kind: String,
+    pub env_var: Option<String>,
+    pub env_configured: bool,
+    pub credential_stored: bool,
+    pub usage: ProviderUsageSummary,
+}
+
 #[derive(Clone)]
 pub struct IrisCore {
     config: IrisConfig,
@@ -49,26 +64,49 @@ pub struct IrisCore {
     context_builder: ContextBuilder,
     providers: ProviderRegistry,
     tools: ToolService,
+    credentials: Arc<dyn CredentialStore>,
 }
 
 impl IrisCore {
     /// Open Iris using the standard data directory or `IRIS_DATA_DIR`.
+    /// API keys fall back to Windows Credential Manager.
     pub fn init() -> Result<Self> {
         Self::open_at(paths())
     }
 
     /// Open Iris at explicit paths, creating default config on first run.
     pub fn open_at(paths: IrisPaths) -> Result<Self> {
+        Self::open_at_with_credentials(paths, Arc::new(WindowsCredentialStore::default()))
+    }
+
+    /// Open Iris with an explicit credential store (used by tests/headless).
+    pub fn open_at_with_credentials(
+        paths: IrisPaths,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self> {
         let config = load_config(&paths)?;
-        Self::build(paths, config)
+        Self::build(paths, config, credentials)
     }
 
     /// Open Iris with an explicit in-memory config (does not read config file).
     pub fn open_with_config(paths: IrisPaths, config: IrisConfig) -> Result<Self> {
-        Self::build(paths, config)
+        Self::build(paths, config, Arc::new(WindowsCredentialStore::default()))
     }
 
-    fn build(paths: IrisPaths, config: IrisConfig) -> Result<Self> {
+    /// Open Iris with explicit config and credential store (tests/headless).
+    pub fn open_with_config_and_credentials(
+        paths: IrisPaths,
+        config: IrisConfig,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self> {
+        Self::build(paths, config, credentials)
+    }
+
+    fn build(
+        paths: IrisPaths,
+        config: IrisConfig,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self> {
         iris_common::ensure_workspace_roots(&config)?;
         let db = Database::open(&paths.db_path)?;
         let memory = MemoryService::new(db.clone());
@@ -77,7 +115,10 @@ impl IrisCore {
         let permissions = PermissionManager::from_config(&config)
             .map_err(|e| anyhow::anyhow!("permission/workspace setup failed: {e}"))?;
         let tools = ToolService::new(db.clone(), ToolRegistry::builtin(), permissions);
-        let providers = ProviderRegistry::from_config(&config.providers);
+        let providers = ProviderRegistry::from_config_with_credentials(
+            &config.providers,
+            Some(credentials.clone()),
+        );
         for d in providers.descriptors() {
             db.upsert_provider(&d.id, &d.name, &d.kind, &d.status, &d.capabilities)?;
         }
@@ -90,6 +131,7 @@ impl IrisCore {
             context_builder,
             providers,
             tools,
+            credentials,
         })
     }
 
@@ -117,7 +159,10 @@ impl IrisCore {
             .map_err(|e| anyhow::anyhow!("permission/workspace setup failed: {e}"))?;
         save_config(&self.paths, &config)?;
         self.tools = ToolService::new(self.db.clone(), ToolRegistry::builtin(), permissions);
-        self.providers = ProviderRegistry::from_config(&config.providers);
+        self.providers = ProviderRegistry::from_config_with_credentials(
+            &config.providers,
+            Some(self.credentials.clone()),
+        );
         for d in self.providers.descriptors() {
             self.db
                 .upsert_provider(&d.id, &d.name, &d.kind, &d.status, &d.capabilities)?;
@@ -227,6 +272,106 @@ impl IrisCore {
         self.providers.descriptors()
     }
 
+    /// Provider capability/status matrix for Settings UI: descriptor, auth
+    /// source (never the secret), and aggregated API usage.
+    pub fn provider_reports(&self) -> Result<Vec<ProviderReport>> {
+        let cfg = &self.config.providers;
+        let mut reports = Vec::new();
+        for descriptor in self.providers.descriptors() {
+            let (env_var, credential_stored) = match descriptor.id.as_str() {
+                "openai-compatible" => (
+                    Some(cfg.openai_api_key_env.clone()),
+                    self.credential_stored_quiet("openai-compatible"),
+                ),
+                "google-gemini" => (
+                    Some(cfg.gemini_api_key_env.clone()),
+                    self.credential_stored_quiet("google-gemini"),
+                ),
+                _ => (None, false),
+            };
+            let env_configured = env_var
+                .as_deref()
+                .map(|name| {
+                    std::env::var(name)
+                        .map(|v| !v.trim().is_empty())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            let auth_kind = match descriptor.id.as_str() {
+                "iris-echo" => "none",
+                "opencode" | "codex" => "cli",
+                _ if env_configured => "env",
+                _ if credential_stored => "credential_manager",
+                _ => "missing",
+            }
+            .to_string();
+            let usage = self.db.provider_usage_summary(&descriptor.id)?;
+            reports.push(ProviderReport {
+                descriptor,
+                auth_kind,
+                env_var,
+                env_configured,
+                credential_stored,
+                usage,
+            });
+        }
+        Ok(reports)
+    }
+
+    fn credential_stored_quiet(&self, provider_id: &str) -> bool {
+        self.credentials
+            .get(&provider_api_key_entry(provider_id))
+            .ok()
+            .flatten()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Save a provider API key to Windows Credential Manager. The secret is
+    /// never written to SQLite or `config.toml`.
+    pub fn store_provider_credential(&self, provider_id: &str, api_key: &str) -> Result<()> {
+        let provider_id = provider_id.trim();
+        if provider_id.is_empty() {
+            bail!("provider id tidak boleh kosong");
+        }
+        if self.providers.get(provider_id).is_none() {
+            bail!("provider tidak dikenal: {provider_id}");
+        }
+        let api_key = api_key.trim();
+        if api_key.is_empty() {
+            bail!("API key tidak boleh kosong");
+        }
+        self.credentials
+            .set(&provider_api_key_entry(provider_id), api_key)?;
+        self.db.upsert_credential_account(provider_id, true)?;
+        Ok(())
+    }
+
+    /// Delete a provider API key from the credential store and mark its
+    /// metadata account as disconnected.
+    pub fn remove_provider_credential(&self, provider_id: &str) -> Result<()> {
+        let provider_id = provider_id.trim();
+        if provider_id.is_empty() {
+            bail!("provider id tidak boleh kosong");
+        }
+        self.credentials
+            .delete(&provider_api_key_entry(provider_id))?;
+        self.db.upsert_credential_account(provider_id, false)?;
+        Ok(())
+    }
+
+    pub fn provider_credential_stored(&self, provider_id: &str) -> Result<bool> {
+        Ok(self
+            .credentials
+            .get(&provider_api_key_entry(provider_id.trim()))?
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false))
+    }
+
+    pub fn provider_usage_summary(&self, provider_id: &str) -> Result<ProviderUsageSummary> {
+        Ok(self.db.provider_usage_summary(provider_id)?)
+    }
+
     pub fn default_provider(&self) -> String {
         if self.config.active_provider.trim().is_empty() {
             "iris-echo".to_string()
@@ -286,6 +431,22 @@ impl IrisCore {
             source: "provider",
             idempotency_key: None,
         })?;
+
+        if let Some(usage) = &response.usage {
+            let prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_i64);
+            let completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64);
+            let total_tokens = usage.get("total_tokens").and_then(Value::as_i64);
+            let _ = self.db.insert_provider_usage(
+                provider_id,
+                Some(conversation_id),
+                Some(&assistant_message.id),
+                response.model.as_deref(),
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                Some(usage),
+            );
+        }
 
         Ok(SendMessageOutcome {
             user_message,
@@ -464,6 +625,7 @@ impl ConversationTitleExt for Conversation {
 mod tests {
     use super::*;
     use iris_common::{PermissionConfig, WorkspaceConfig};
+    use iris_platform::InMemoryCredentialStore;
     use serde_json::json;
 
     fn temp_paths() -> IrisPaths {
@@ -476,10 +638,18 @@ mod tests {
         }
     }
 
-    fn open_core() -> IrisCore {
+    fn open_core_with_store(store: Arc<InMemoryCredentialStore>) -> IrisCore {
         let paths = temp_paths();
-        let config = iris_common::default_config(&paths);
-        IrisCore::open_with_config(paths, config).unwrap()
+        let mut config = iris_common::default_config(&paths);
+        config.providers.openai_api_key_env =
+            format!("IRIS_TEST_UNSET_OPENAI_{}", iris_common::new_id("e"));
+        config.providers.gemini_api_key_env =
+            format!("IRIS_TEST_UNSET_GEMINI_{}", iris_common::new_id("e"));
+        IrisCore::open_with_config_and_credentials(paths, config, store).unwrap()
+    }
+
+    fn open_core() -> IrisCore {
+        open_core_with_store(Arc::new(InMemoryCredentialStore::default()))
     }
 
     #[tokio::test]
@@ -576,6 +746,87 @@ mod tests {
         assert_eq!(events[0].event_type, "conversation.created");
         core.complete_event(&events[0].id).unwrap();
         assert!(core.claim_events(10).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[test]
+    fn provider_credentials_use_store_and_usage_summary_is_tracked() {
+        let store = Arc::new(InMemoryCredentialStore::default());
+        let core = open_core_with_store(store.clone());
+        assert!(
+            !core
+                .provider_credential_stored("openai-compatible")
+                .unwrap()
+        );
+        let before = core
+            .provider_reports()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.descriptor.id == "openai-compatible")
+            .unwrap();
+        assert_eq!(before.auth_kind, "missing");
+        assert!(before.descriptor.status.starts_with("needs_api_key:"));
+
+        core.store_provider_credential("openai-compatible", "sk-test-local")
+            .unwrap();
+        assert_eq!(
+            store
+                .get(&provider_api_key_entry("openai-compatible"))
+                .unwrap()
+                .as_deref(),
+            Some("sk-test-local")
+        );
+        assert!(
+            core.provider_credential_stored("openai-compatible")
+                .unwrap()
+        );
+        let after = core
+            .provider_reports()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.descriptor.id == "openai-compatible")
+            .unwrap();
+        assert_eq!(after.auth_kind, "credential_manager");
+        assert_eq!(after.descriptor.status, "ready");
+        let accounts = core.db().list_accounts(Some("openai-compatible")).unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].connection_status, "connected");
+        // Secret must never be persisted in SQLite.
+        let raw_db = std::fs::read(core.paths().db_path.clone()).unwrap_or_default();
+        assert!(
+            !raw_db
+                .windows(b"sk-test-local".len())
+                .any(|w| w == b"sk-test-local")
+        );
+
+        core.remove_provider_credential("openai-compatible")
+            .unwrap();
+        assert!(
+            !core
+                .provider_credential_stored("openai-compatible")
+                .unwrap()
+        );
+        let accounts = core.db().list_accounts(Some("openai-compatible")).unwrap();
+        assert_eq!(accounts[0].connection_status, "disconnected");
+
+        core.db()
+            .insert_provider_usage(
+                "openai-compatible",
+                None,
+                None,
+                Some("test-model"),
+                Some(10),
+                Some(5),
+                Some(15),
+                Some(&json!({"prompt_tokens": 10})),
+            )
+            .unwrap();
+        let usage = core.provider_usage_summary("openai-compatible").unwrap();
+        assert_eq!(usage.requests, 1);
+        assert_eq!(usage.prompt_tokens, 10);
+        assert_eq!(usage.completion_tokens, 5);
+        assert_eq!(usage.total_tokens, 15);
+        assert!(usage.last_used_at.is_some());
         let _ = std::fs::remove_dir_all(core.data_dir());
     }
 

@@ -53,15 +53,15 @@ Iris adalah workspace Cargo dengan 13 crate. Semua komponen berbagi satu databas
 | Crate | Tanggung jawab |
 |---|---|
 | `iris-common` | Tipe domain (`Conversation`, `Message`, `BridgeEvent`, `Approval`, `ToolExecution`, `MemoryItem`, provider), konfigurasi TOML, resolusi paths (`IRIS_DATA_DIR` / `%APPDATA%\Iris`), ID. |
-| `iris-database` | Koneksi SQLite (WAL, busy timeout), migrasi `migrations/0001_init.sql`, repository per area (conversations, messages, events, tools, memory, approvals, providers, settings). |
+| `iris-database` | Koneksi SQLite (WAL, busy timeout), migrasi `0001_init.sql` + `0002_provider_usage.sql`, repository per area (conversations, messages, events, tools, memory, approvals, providers, usage, settings). |
 | `iris-memory` | CRUD shared memory global/conversation dengan unique key dan metadata JSON. |
 | `iris-permissions` | `PermissionManager`: mapping kategori tool → `PermissionAction`, validasi path dalam root workspace, penolakan `..`, canonicalize ancestor, symlink escape check. |
-| `iris-providers` | Trait `ProviderAdapter` + registry; implementasi `iris-echo`, `opencode` CLI, `openai-compatible` HTTP. |
+| `iris-providers` | Trait `ProviderAdapter` + registry; implementasi `iris-echo`, `opencode` CLI, `codex` CLI, `openai-compatible` HTTP, `google-gemini` HTTP; normalisasi error & usage. |
 | `iris-tools` | Trait `Tool`, registry, 9 tool lokal dengan validasi argumen, batas ukuran output, timeout PowerShell. |
 | `iris-orchestrator` | `ConversationService` (create/append/list/search/summary/context), `ContextBuilder`, `ToolService` (idempotency, permission decision, approval, eksekusi, event), event pipeline. |
-| `iris-core` | Facade aplikasi: memegang config, paths, DB, memory, conversations, context, providers, tools; dipakai UI/MCP/Bridge; `apply_config`. |
+| `iris-core` | Facade aplikasi: memegang config, paths, DB, memory, conversations, context, providers, tools, credential store; dipakai UI/MCP/Bridge; `apply_config`, `provider_reports`, simpan/hapus kredensial, pencatatan usage. |
 | `iris-mcp` | MCP server stdio berbasis `rmcp` dengan 13 tool dan instruksi server. |
-| `iris-platform` | Windows named pipe server/client (`\\.\pipe\<name>`) dan registry autostart `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`. |
+| `iris-platform` | Windows named pipe server/client (`\\.\pipe\<name>`), registry autostart `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`, dan `CredentialStore` (Windows Credential Manager via `keyring`). |
 | `iris-bridge` | Binary CLI: `mcp`, `daemon`/`run`, `autostart enable|disable|status`. |
 | `iris-ui` | Komponen egui: tema gelap, layout sidebar/topbar/chat/tools/settings, modal approval, polling background. |
 | `iris-desktop` | Launcher eframe (`iris-desktop.exe`). |
@@ -111,16 +111,28 @@ Tabel `bridge_events`:
 - Autostart: `set_autostart(exe, "daemon", true)` menulis string nilai di `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`; `autostart_enabled()` memeriksa keberadaan nilai tersebut.
 - UI melakukan ping periodik (5 detik) diluar thread UI agar tampilan tetap responsif.
 
+## Provider, Kredensial & Usage
+
+- Registry (`ProviderRegistry::from_config_with_credentials`) mendaftarkan `iris-echo`, `opencode`, `codex`, `openai-compatible`, dan `google-gemini`.
+- Resolusi API key (`openai-compatible`, `google-gemini`): env var (`openai_api_key_env`/`gemini_api_key_env`) → Windows Credential Manager (`service=Iris`, `username=provider:<id>:api_key`) → status `needs_api_key:<ENV>`.
+- `IrisCore::store_provider_credential` / `remove_provider_credential` menulis ke `CredentialStore` dan memperbarui metadata `accounts`; `provider_reports()` mengembalikan descriptor + jenis auth + status env/credential + ringkasan usage untuk Settings.
+- `IrisCore::send_message` memanggil adapter, menyimpan pesan assistant, lalu jika `response.usage` ada mencatat `provider_usage` (prompt/completion/total token, model, raw JSON).
+- GUI Settings menampilkan capability matrix semua provider, menyediakan input API key ter-mask untuk simpan/hapus, dan field konfigurasi Codex/Gemini/OpenAI.
+- Error adapter dinormalisasi ke `ProviderError` dengan kategori stabil dan `is_retryable()`; CLI Windows `.cmd`/`.bat` (shim npm) dijalankan lewat `cmd /C`.
+
 ## Database
 
-Skema awal ada di `migrations/0001_init.sql`:
+Skema ada di `migrations/`:
 
-- `conversations`, `messages` (unique `idempotency_key`), `conversation_links`
-- `bridge_events` (unique `idempotency_key`)
-- `tool_executions` (unique `idempotency_key`, kolom `approval_id`)
-- `memory_items` (unique `scope, conversation_id, key`)
-- `providers`, `accounts` (disiapkan untuk login resmi tahap berikut)
-- `approvals`, `app_settings`, `schema_migrations`
+- `0001_init.sql`:
+  - `conversations`, `messages` (unique `idempotency_key`), `conversation_links`
+  - `bridge_events` (unique `idempotency_key`)
+  - `tool_executions` (unique `idempotency_key`, kolom `approval_id`)
+  - `memory_items` (unique `scope, conversation_id, key`)
+  - `providers`, `accounts` (metadata kredensial; secret tidak disimpan)
+  - `approvals`, `app_settings`, `schema_migrations`
+- `0002_provider_usage.sql`:
+  - `provider_usage` (provider_id, conversation_id, message_id, model, prompt/completion/total token, raw_usage JSON, created_at) + index `(provider_id, created_at DESC)`.
 
 SQLite dibuka dengan WAL dan busy timeout sehingga MCP, Bridge, dan Desktop bisa berbagi file database yang sama.
 

@@ -1,8 +1,8 @@
 # Iris — Universal AI Harness (Local-first, Rust)
 
-Iris adalah aplikasi desktop Windows **local-first** yang menyatukan percakapan AI dari beberapa provider/client (Claude via MCP, OpenCode, OpenAI-compatible API, dan provider lokal untuk demo) di atas satu *harness* bersama: riwayat percakapan, shared memory, antrean event untuk sinkronisasi eksplisit, serta eksekusi tool lokal dengan permission dan approval.
+Iris adalah aplikasi desktop Windows **local-first** yang menyatukan percakapan AI dari beberapa provider/client (Claude via MCP, OpenCode, Codex CLI, OpenAI-compatible API, Google Gemini API, dan provider lokal untuk demo) di atas satu *harness* bersama: riwayat percakapan, shared memory, antrean event untuk sinkronisasi eksplisit, serta eksekusi tool lokal dengan permission dan approval.
 
-Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini adalah **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe), bukan sekadar prototipe UI.
+Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini mencakup **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe) dan **Phase 4 — Provider/Agent Adapters & Credential Management** (Credential Manager, adapter Codex CLI & Gemini API, capability matrix, usage tracking).
 
 > Prinsip utama: **tidak ada ekstraksi cookie/session token** dari akun web gratis. Integrasi hanya lewat jalur resmi (MCP, CLI/agent runtime, official API) dan sinkronisasi percakapan selalu **eksplisit** oleh pengguna.
 
@@ -19,13 +19,17 @@ Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Imp
 - **Provider**:
   - `iris-echo` (lokal, default, offline untuk uji alur chat)
   - `opencode` (menjalankan `opencode run <prompt>` dari CLI resmi OpenCode)
-  - `openai-compatible` (HTTP API resmi lewat base URL + API key dari environment variable)
+  - `codex` (OpenAI Codex CLI mode non-interaktif `codex exec --json --ephemeral --sandbox read-only`; parsing JSONL + usage)
+  - `openai-compatible` (HTTP API resmi `POST /chat/completions`; API key dari env atau Windows Credential Manager)
+  - `google-gemini` (Google AI for Developers `generateContent` resmi; API key dari env atau Windows Credential Manager)
+- **Kredensial & status provider** — API key dapat disimpan/dihapus lewat UI ke **Windows Credential Manager** (service `Iris`), tidak pernah ditulis ke `config.toml`/SQLite; Settings menampilkan capability matrix, status auth, dan ringkasan usage per provider.
+- **Usage tracking** — token usage yang dilaporkan API resmi (OpenAI-compatible, Gemini, Codex JSONL) dinormalisasi dan disimpan di tabel `provider_usage` (migrasi `0002`).
 - **Tool lokal**: `fs.read_file`, `fs.list_dir`, `fs.search`, `fs.write_file`, `fs.delete_path`, `terminal.run_powershell`, `git.status`, `git.diff`, `git.commit`.
 - **Shared memory** global & per-conversation, plus pencarian riwayat substring.
 
 ## Mulai Cepat
 
-Prasyarat: Windows 10/11, Rust stable (toolchain di `rust-toolchain.toml`), Git. Untuk provider OpenCode: CLI `opencode` terpasang dan login; untuk API: environment variable API key.
+Prasyarat: Windows 10/11, Rust stable (toolchain di `rust-toolchain.toml`), Git. Untuk provider agent: CLI `opencode` atau `codex` terpasang dan login (atau `CODEX_API_KEY`); untuk API resmi: API key OpenAI-compatible/Gemini lewat environment variable atau disimpan di Settings > Kredensial Provider.
 
 ```powershell
 # dari C:\Coding\Iris
@@ -60,9 +64,19 @@ Letakkan kedua exe dalam folder yang sama agar fitur autostart UI menemukan `iri
 |---|---|---|---|
 | Iris Echo (lokal) | `iris-echo` | siap, default | Jawaban echo offline untuk menguji chat, context handoff, event, approval. |
 | OpenCode CLI | `opencode` | siap jika CLI ada | `opencode run <prompt>`; command dapat diubah di `providers.opencode_command` atau Settings. |
-| OpenAI-compatible API | `openai-compatible` | siap dengan API key | `POST {base_url}/chat/completions`; API key dibaca dari env (`OPENAI_API_KEY` default), tidak ditulis ke config/DB. |
+| Codex CLI | `codex` | siap jika CLI ada | `codex exec --json --ephemeral --skip-git-repo-check --sandbox read-only -` dengan prompt lewat stdin; memakai autentikasi CLI (`codex login`) atau `CODEX_API_KEY`. |
+| OpenAI-compatible API | `openai-compatible` | siap dengan API key | `POST {base_url}/chat/completions`; API key dari env (`OPENAI_API_KEY` default) atau Credential Manager. |
+| Google Gemini API | `google-gemini` | siap dengan API key | `POST {base_url}/models/{model}:generateContent` dengan header `x-goog-api-key`; API key dari env (`GEMINI_API_KEY` default) atau Credential Manager. |
 
 Detail kelayakan jalur resmi dan ToS ada di [`docs/provider-feasibility.md`](docs/provider-feasibility.md).
+
+### Kredensial & Usage
+
+- Buka **Pengaturan → Kredensial Provider & Status**, tempel API key pada provider `openai-compatible` atau `google-gemini`, lalu klik **Simpan ke Credential Manager**. Key disimpan di Windows Credential Manager dengan service `Iris` dan username `provider:<id>:api_key`.
+- Urutan resolusi API key: environment variable (`providers.openai_api_key_env` / `providers.gemini_api_key_env`) lebih dulu, lalu Credential Manager. Jika keduanya tidak ada, status provider menjadi `needs_api_key:<ENV>` dan chat menampilkan error konfigurasi yang jelas.
+- Secret tidak pernah ditulis ke `config.toml`, SQLite, log, atau event payload; tabel `accounts` hanya menyimpan metadata `connected`/`disconnected`.
+- Error provider dinormalisasi (`auth`, `rate_limited`, `quota_exceeded`, `not_found`, `network`, `timeout`, `command`, `invalid_response`, `http`) agar mudah ditangani UI/MCP.
+- Jika provider mengembalikan usage, setiap panggilan dicatat di `provider_usage` (model, prompt/completion/total token, raw usage) dan diringkas di Settings. Provider yang tidak melaporkan usage (mis. `iris-echo`, OpenCode CLI) tidak menambah baris usage.
 
 ## Integrasi MCP (Claude Desktop / MCP client lain)
 
@@ -159,9 +173,13 @@ desktop = "ask"
 
 [providers]
 opencode_command = "opencode"
+codex_command = "codex"
 openai_base_url = "https://api.openai.com/v1"
 openai_model = "gpt-4o-mini"
 openai_api_key_env = "OPENAI_API_KEY"
+gemini_base_url = "https://generativelanguage.googleapis.com/v1beta"
+gemini_model = "gemini-2.5-flash"
+gemini_api_key_env = "GEMINI_API_KEY"
 
 [bridge]
 pipe_name = "iris_bridge"
@@ -177,7 +195,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Unit/integration tests mencakup: config roundtrip, permission path traversal & workspace allowlist, memory, provider echo/registry, filesystem tools & PowerShell timeout, chat roundtrip via `iris-echo`, approval flow tool (ask → approve → execute / deny), idempotency event, apply config.
+Unit/integration tests mencakup: config roundtrip, permission path traversal & workspace allowlist, memory, provider echo/registry, normalisasi error HTTP, parsing JSONL Codex, request/response Gemini & OpenAI-compatible via mock HTTP server, credential store (in-memory + Windows Credential Manager roundtrip), usage tracking, filesystem tools & PowerShell timeout, chat roundtrip via `iris-echo`, approval flow tool (ask → approve → execute / deny), idempotency event, apply config.
 
 End-to-end smoke test terhadap binary `iris-bridge.exe`:
 
@@ -199,16 +217,16 @@ crates/
   iris-database       SQLite + migrasi + repository
   iris-memory         shared memory service
   iris-permissions    policy allow/ask/deny + validasi workspace
-  iris-providers      adapter iris-echo, opencode CLI, openai-compatible HTTP
+  iris-providers      adapter iris-echo, opencode CLI, Codex CLI, openai-compatible HTTP, Gemini API
   iris-tools          registry + 9 tool lokal
   iris-orchestrator   conversation, context builder, tool service, event pipeline
   iris-core           facade tunggal untuk UI/MCP/Bridge
   iris-mcp            MCP server stdio (rmcp, 13 tools)
-  iris-platform       Windows named pipe + autostart registry HKCU
+  iris-platform       Windows named pipe, autostart registry HKCU, Credential Manager
   iris-bridge         CLI: mcp | daemon | autostart
   iris-ui             aplikasi egui (tema, app, modal approval, view)
   iris-desktop        launcher eframe
-migrations/0001_init.sql
+migrations/          0001_init.sql, 0002_provider_usage.sql
 scripts/              e2e_mcp.py, e2e_pipe.py
 docs/                 arsitektur, keputusan, MCP, keamanan, provider, checklist MVP
 resources/            placeholder prompt/aset (tahap lanjut)
@@ -219,18 +237,19 @@ installer/            catatan packaging (tahap lanjut)
 
 Sudah berjalan:
 
-- [x] Chat persisten dengan provider lokal; adapter OpenCode & API resmi siap dikonfigurasi.
+- [x] Chat persisten dengan provider lokal; adapter OpenCode, Codex CLI, OpenAI-compatible API, dan Gemini API siap dikonfigurasi.
 - [x] Eksplisit share/unshare conversation + notifikasi event dari MCP.
 - [x] MCP stdio 13 tools, idempotency, persistent event queue, recovery `processing`.
 - [x] Tool lokal dengan workspace allowlist + approval modal + audit history.
 - [x] Bridge daemon named pipe + status online di UI + autostart HKCU.
 - [x] Isolasi data via `IRIS_DATA_DIR`, test suite, E2E script, docs.
+- [x] **Phase 4**: API key OpenAI-compatible/Gemini di Windows Credential Manager (dikelola dari Settings), adapter resmi Codex CLI & Gemini API, capability matrix/status di UI, normalisasi error provider, usage tracking SQLite (`provider_usage`).
 
 Belum diimplementasikan (tahap berikut sesuai rancangan):
 
 - [ ] Tool `browser.*` dan `desktop.*` (kategori policy sudah ada; adapter Windows UI Automation/browser resmi belum).
 - [ ] Remote MCP/relay (MMG gateway) agar Claude web bisa menjangkau Iris lokal.
-- [ ] Login akun provider resmi + penyimpanan kredensial via Windows Credential Manager/DPAPI (saat ini API key dari env variable; belum ada login web resmi).
+- [ ] Login akun web resmi end-to-end di dalam Iris (mis. OAuth/device login); saat ini akun resmi memakai CLI yang sudah login (OpenCode/Codex) atau API key di Credential Manager.
 - [ ] UI memory manager, link viewer, dan pencarian global di Desktop.
 - [ ] System tray / background agent orchestrator dan auto-update.
 - [ ] Installer MSI/MSIX dan code signing.
