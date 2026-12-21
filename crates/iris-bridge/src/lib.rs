@@ -8,6 +8,9 @@ use iris_core::IrisCore;
 use iris_mcp::IrisMcpServer;
 use serde_json::{Value, json};
 
+mod relay;
+pub use relay::{clear_worker_token, run_relay, store_worker_token_from_stdin};
+
 /// Run the MCP server over stdio. Logs go to stderr so stdout stays a clean
 /// JSON-RPC channel.
 pub async fn run_mcp(core: Arc<IrisCore>) -> anyhow::Result<()> {

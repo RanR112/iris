@@ -16,6 +16,7 @@ use rmcp::tool_handler;
 use rmcp::tool_router;
 use rmcp::{ServerHandler, ServiceExt, tool};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 fn ok(value: Value) -> Result<CallToolResult, ErrorData> {
@@ -32,6 +33,18 @@ fn clamp_limit(limit: Option<u32>, default: usize, max: usize) -> usize {
     limit.map(|v| v as usize).unwrap_or(default).clamp(1, max)
 }
 
+#[derive(Debug, Clone)]
+pub struct ToolCallOutput {
+    /// Structured JSON returned by the tool.
+    pub value: Value,
+    /// Whether the tool reported a structured application error.
+    pub is_error: bool,
+}
+
+fn parse_tool_arguments<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| format!("invalid arguments: {e}"))
+}
+
 #[derive(Clone)]
 pub struct IrisMcpServer {
     core: Arc<IrisCore>,
@@ -43,6 +56,87 @@ impl IrisMcpServer {
         Self {
             core,
             tool_router: Self::tool_router(),
+        }
+    }
+
+    /// Dispatch one tool by name using the same handlers as the stdio server.
+    ///
+    /// This is used by `iris-bridge relay` so remote MCP calls and local stdio
+    /// clients share exactly the same validation, idempotency, and permission
+    /// pipeline.
+    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallOutput, String> {
+        let call: Result<CallToolResult, ErrorData> = match name {
+            "get_active_conversation" => self.get_active_conversation().await,
+            "create_conversation" => {
+                let params = parse_tool_arguments::<CreateConversationParams>(&arguments)?;
+                self.create_conversation(Parameters(params)).await
+            }
+            "link_conversation" => {
+                let params = parse_tool_arguments::<LinkConversationParams>(&arguments)?;
+                self.link_conversation(Parameters(params)).await
+            }
+            "get_conversation_context" => {
+                let params = parse_tool_arguments::<ConversationIdParams>(&arguments)?;
+                self.get_conversation_context(Parameters(params)).await
+            }
+            "get_messages" => {
+                let params = parse_tool_arguments::<GetMessagesParams>(&arguments)?;
+                self.get_messages(Parameters(params)).await
+            }
+            "append_message" => {
+                let params = parse_tool_arguments::<AppendMessageParams>(&arguments)?;
+                self.append_message(Parameters(params)).await
+            }
+            "update_conversation_summary" => {
+                let params = parse_tool_arguments::<UpdateSummaryParams>(&arguments)?;
+                self.update_conversation_summary(Parameters(params)).await
+            }
+            "summarize_conversation" => {
+                let params = parse_tool_arguments::<ConversationIdParams>(&arguments)?;
+                self.summarize_conversation(Parameters(params)).await
+            }
+            "handoff_conversation" => {
+                let params = parse_tool_arguments::<HandoffConversationParams>(&arguments)?;
+                self.handoff_conversation(Parameters(params)).await
+            }
+            "select_provider" => {
+                let params = parse_tool_arguments::<SelectProviderParams>(&arguments)?;
+                self.select_provider(Parameters(params)).await
+            }
+            "delegate_task" => {
+                let params = parse_tool_arguments::<DelegateTaskParams>(&arguments)?;
+                self.delegate_task(Parameters(params)).await
+            }
+            "search_conversation_history" => {
+                let params = parse_tool_arguments::<SearchHistoryParams>(&arguments)?;
+                self.search_conversation_history(Parameters(params)).await
+            }
+            "get_shared_memory" => {
+                let params = parse_tool_arguments::<GetMemoryParams>(&arguments)?;
+                self.get_shared_memory(Parameters(params)).await
+            }
+            "update_shared_memory" => {
+                let params = parse_tool_arguments::<UpdateMemoryParams>(&arguments)?;
+                self.update_shared_memory(Parameters(params)).await
+            }
+            "list_available_tools" => self.list_available_tools().await,
+            "request_tool_execution" => {
+                let params = parse_tool_arguments::<RequestToolExecutionParams>(&arguments)?;
+                self.request_tool_execution(Parameters(params)).await
+            }
+            "get_tool_execution_status" => {
+                let params = parse_tool_arguments::<GetToolExecutionParams>(&arguments)?;
+                self.get_tool_execution_status(Parameters(params)).await
+            }
+            other => return Err(format!("unknown tool: {other}")),
+        };
+
+        match call {
+            Ok(result) => Ok(ToolCallOutput {
+                is_error: result.is_error.unwrap_or(false),
+                value: result.structured_content.unwrap_or(Value::Null),
+            }),
+            Err(err) => Err(err.message.into_owned()),
         }
     }
 

@@ -17,6 +17,11 @@ pub fn provider_api_key_entry(provider_id: &str) -> String {
     format!("provider:{provider_id}:api_key")
 }
 
+/// Keyring username used for the remote relay worker token.
+pub fn relay_worker_token_entry() -> String {
+    "relay:worker_token".to_string()
+}
+
 /// Abstract credential storage so tests and non-Windows builds can substitute
 /// an in-memory implementation.
 pub trait CredentialStore: Send + Sync {

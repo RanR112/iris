@@ -12,7 +12,7 @@ Dokumen ini merangkum jalur integrasi yang layak untuk Iris sesuai prinsip **han
 | **OpenAI-compatible HTTP API** | Diimplementasikan | `POST {base_url}/chat/completions`, Bearer API key | Resmi (API berbayar/kuota sesuai akun) | API key dari env atau Windows Credential Manager; bisa diarahkan ke endpoint compatible resmi lain lewat `openai_base_url`/`openai_model`. Usage dicatat bila dilaporkan. |
 | **Google Gemini API** | Diimplementasikan | `POST {base_url}/models/{model}:generateContent`, header `x-goog-api-key` | Resmi (Google AI for Developers; kuota/berbayar sesuai akun) | API key dari env (`GEMINI_API_KEY`) atau Credential Manager; usage dari `usageMetadata`. Riset 21 Des 2026: `ai.google.dev/api/generate-content`. |
 | **Claude Desktop via MCP** | Diimplementasikan (sisi server) | `iris-bridge mcp` stdio, dikonfigurasi di MCP client | Resmi: MCP didukung Claude Desktop pada paket/versi yang mengaktifkan fitur ini | Eksplisit: pengguna menandai percakapan aktif; Claude memanggil tools. |
-| **Claude web (free/web)** | Belum (di luar MVP) | Akan butuh remote MCP/connector resmi (relay MMG) | Tidak boleh otomasi UI/cookie | Rancangan menyebut MMG gateway; belum diimplementasikan. |
+| **Claude web custom connector** | Relay tersedia (static bearer; OAuth belum) | Remote MCP relay Vercel di `remote/` + worker lokal outbound `iris-bridge relay` | Resmi: MCP Streamable HTTP; jangan otomasi UI/cookie | 17 tool yang sama dengan MCP stdio. Connector yang mewajibkan OAuth belum bisa memakai bearer statis ini tanpa lapisan OAuth tambahan. Lihat `remote/README.md`. |
 | **ChatGPT web / desktop** | Belum | Tidak ada API publik untuk menyuntikkan harness; integrasi resmi adalah API | Otomasi web berisiko melanggar ToS | Opsi resmi: OpenAI API (sudah didukung lewat provider OpenAI-compatible) atau Codex CLI. |
 | **Gemini web** | Belum | Integrasi resmi: Gemini API (sudah diimplementasikan) | Otomasi web berisiko melanggar ToS | Gunakan provider `google-gemini`, bukan otomasi web. |
 | **Browser automation** | Diimplementasikan (Phase 5) | Chrome/Edge terkelola via CDP WebSocket, profil terpisah, allowlist domain | Resmi: remote debugging protocol Chromium; tanpa cookie/profil pribadi | `browser.*` default `ask` + approval; hanya `http`/`https`; marker `managed.json` mencegah attach ke endpoint asing. |
@@ -29,7 +29,7 @@ Dokumen ini merangkum jalur integrasi yang layak untuk Iris sesuai prinsip **han
 
 2. **Claude Desktop** adalah jalur "gratis/berlangganan" yang paling bersih untuk integrasi lintas-AI: Iris bertindak sebagai MCP server lokal. Pengguna tetap mengontrol pembagian data dengan tombol eksplisit.
 
-3. **ChatGPT/Gemini/Claude web** tidak dapat dijangkau dari aplikasi lokal tanpa relay yang didukung resmi. Iris belum menyediakan relay tersebut. Untuk saat ini, gunakan API resmi (OpenAI-compatible/Gemini), CLI/agent resmi (OpenCode/Codex), atau MCP client desktop.
+3. **ChatGPT/Gemini/Claude web** tidak dapat dijangkau dari aplikasi lokal tanpa relay yang didukung resmi. Iris kini menyediakan remote MCP relay (`remote/` di Vercel + worker lokal outbound), tetapi autentikasinya masih static bearer token dan belum OAuth; connector yang mewajibkan OAuth membutuhkan lapisan tambahan. Untuk provider lain, gunakan API resmi (OpenAI-compatible/Gemini), CLI/agent resmi (OpenCode/Codex), atau MCP client desktop/lokal.
 
 4. **Kredensial**: API key dapat berasal dari environment variable atau Windows Credential Manager (service `Iris`, username `provider:<id>:api_key`) dan dikelola dari Settings. Secret tidak pernah ditulis ke `config.toml`, SQLite, log, atau event. Login web/OAuth end-to-end di dalam Iris belum diimplementasikan; untuk akun ChatGPT/Codex digunakan login CLI resmi.
 
@@ -37,7 +37,7 @@ Dokumen ini merangkum jalur integrasi yang layak untuk Iris sesuai prinsip **han
 
 ## Status Tahap Berikut
 
-- Remote MCP gateway (MMG) dengan autentikasi dan allowlist eksplisit agar Claude web dapat mengakses Iris lokal — **belum**.
+- Remote MCP gateway (`remote/` di Vercel + Upstash Redis + `iris-bridge relay`) dengan 17 tool dan static bearer token — **selesai**; OAuth authorization server/consent screen untuk connector yang mewajibkannya — **belum**; lihat `remote/README.md`.
 - Tool `browser.*` / `desktop.*` di atas API resmi dengan approval ketat — **selesai (Phase 5)**; lihat `docs/security.md` dan `docs/architecture.md`.
 - UI memory manager, link viewer, dan pencarian global — **selesai**.
 - Orchestration lanjutan: budget konteks + auto-summary, routing `auto`, handoff, delegasi — **selesai (Phase 6)**.

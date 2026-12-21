@@ -29,7 +29,8 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
    - `fs.search` tidak mengikuti symlink direktori.
 
 5. **MCP & IPC**
-   - MCP hanya lewat stdio; daemon hanya lewat named pipe lokal `\\.\pipe\iris_bridge` (tanpa port TCP). `first_pipe_instance(true)` mencegah pembajakan nama pipe saat daemon aktif.
+   - MCP lokal hanya lewat stdio; daemon hanya lewat named pipe lokal `\\.\pipe\iris_bridge` (tanpa port TCP). `first_pipe_instance(true)` mencegah pembajakan nama pipe saat daemon aktif.
+   - Remote MCP memakai worker keluar `iris-bridge relay` (HTTPS ke Vercel); komputer lokal tidak membuka port masuk untuk MCP remote.
    - Log MCP ke stderr; stdout bersih untuk JSON-RPC.
    - Instruksi server MCP melarang model menganggap isi percakapan sebagai izin melewati policy.
 
@@ -49,15 +50,26 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
    - `idempotency_key` unik mencegah duplikasi pesan/tool/event saat retry.
    - Riwayat `tool_executions` (argumen, hasil, status, waktu) dan `approvals` (keputusan, waktu) tersimpan lokal sebagai audit trail.
 
+9. **Remote MCP relay (Vercel + Upstash Redis)**
+   - Aplikasi `remote/` hanya meneruskan panggilan 17 tool MCP. Eksekusi tetap terjadi di komputer pengguna lewat `iris-bridge relay` yang memanggil `IrisMcpServer::call_tool` yang sama dengan MCP stdio, sehingga workspace allowlist, permission `allow/ask/deny`, approval manusia, batas output, dan audit trail lokal tetap berlaku. Relay tidak punya jalur bypass policy.
+   - Dua bearer token statis terpisah: `IRIS_RELAY_MCP_TOKEN` (klien MCP) dan `IRIS_RELAY_WORKER_TOKEN` (worker lokal). Keduanya minimal 16 karakter, wajib berbeda, dibandingkan constant-time (SHA-256 + `timingSafeEqual`), dan tidak boleh memakai token yang sama di kedua peran.
+   - Token gateway ada di Environment Variables Vercel. Token worker lokal diambil dari `IRIS_RELAY_WORKER_TOKEN` atau Windows Credential Manager (service `Iris`, username `relay:worker_token`) lewat `iris-bridge relay store-token`; CLI membaca token dari stdin agar tidak masuk argumen proses. Token relay tidak pernah ditulis ke `config.toml`, SQLite, event payload, atau log. `iris-bridge relay clear-token` menghapusnya.
+   - Worker hanya membuka koneksi keluar HTTPS; URL relay ditolak bila bukan `http`/`https`, mengandung username/password, query, atau fragment. Produksi wajib HTTPS. Error 401/403 menghentikan worker dengan pesan konfigurasi token.
+   - Antrean job dan hasil memakai Upstash Redis dengan TTL pendek: job request maksimal sekitar 180 detik, hasil 180 detik dan diambil sekali; klaim tanpa konfirmasi 30 detik dikembalikan ke antrean; heartbeat worker 60 detik. Worker menyimpan cache 256 hasil terakhir di memori agar klaim ulang tidak mengeksekusi tool dua kali.
+   - **Privasi antrean:** argumen tool yang dipanggil remote dan hasil/error-nya singgah sementara di Upstash Redis (di luar komputer lokal) selama TTL tersebut. Hanya panggilan eksplisit pengguna yang masuk antrean, tetapi jangan gunakan relay untuk data yang tidak boleh diproses oleh Upstash/Vercel. Tidak ada enkripsi end-to-end tambahan di atas TLS dan kontrol at-rest Upstash.
+   - `IRIS_RELAY_STORE=memory` hanya untuk test/local non-produksi dan ditolak saat `VERCEL_ENV=production`. `/api/health` statis dan tidak menyentuh Redis.
+   - Belum ada OAuth/consent screen maupun rate limiting aplikasi. Gunakan token acak kuat, rotasi token, kuota Vercel/Upstash, dan jangan membuka relay tanpa bearer token.
+
 ## Batasan & Pekerjaan Lanjutan
 
 - Database SQLite dan `config.toml` belum dienkripsi at-rest; lindungi folder `%APPDATA%\Iris` dengan izin NTFS/DPAPI. Metadata usage (`provider_usage`), ringkasan otomatis, dan riwayat chat tersimpan polos di SQLite.
 - API key sudah memakai Windows Credential Manager, tetapi belum ada login web/OAuth end-to-end di dalam aplikasi (akun CLI tetap login lewat tool masing-masing).
+- Remote MCP relay memakai static bearer token; belum ada OAuth authorization server/consent screen, sehingga connector yang mewajibkan OAuth (mis. sebagian connector Claude web) membutuhkan lapisan OAuth tambahan. Belum ada rate limiting aplikasi.
+- Adapter Upstash sudah diuji terhadap Redis lokal via shim REST, dan worker Rust diuji E2E terhadap server HTTP lokal; deployment live ke akun Vercel + Upstash pengguna belum dijalankan dari repo ini.
 - Belum ada rate limiting/allowlist perintah PowerShell; saat ini mengandalkan approval manusia + timeout.
 - Binary/MSI dapat ditandatangani lewat `scripts/package.ps1 -Sign`, tetapi sertifikat Authenticode harus disediakan penerbit; build default tidak ditandatangani.
 - Named pipe mengandalkan ACL default Windows untuk user yang sama; hardening ACL tambahan dapat ditambahkan di tahap service.
 - Browser automation memakai port CDP lokal dan profil terkelola; jangan arahkan `browser.executable` ke profil browser pribadi. Tool browser/desktop tetap berisiko tinggi sehingga approval manusia wajib ditinjau, jangan ubah permission menjadi `allow` tanpa alasan.
-- Remote MCP gateway (MMG) belum ada; tidak ada port TCP yang dibuka untuk MCP.
 
 ## Praktik Penggunaan yang Disarankan
 
@@ -66,3 +78,4 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
 - Tinjau argumen tool pada modal approval sebelum menyetujui, terutama `terminal.run_powershell` dan `fs.delete_path`.
 - Gunakan `IRIS_DATA_DIR` terpisah untuk eksperimen/testing.
 - Persempit `desktop.allowed_apps` dan `browser.allowed_domains` sesuai kebutuhan; biarkan hanya aplikasi/domain yang benar-benar dipakai.
+- Untuk remote relay: jangan commit `remote/.env*` atau `.vercel/`; gunakan token acak berbeda untuk MCP dan worker, rotasi keduanya bersamaan bila bocor, dan tinjau apakah argumen/hasil tool boleh singgah sementara di Upstash Redis (TTL pendek) sebelum mengaktifkannya.

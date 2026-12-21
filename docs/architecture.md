@@ -1,6 +1,6 @@
 # Arsitektur Iris
 
-Iris adalah workspace Cargo dengan 13 crate. Semua komponen berbagi satu database SQLite lokal; komunikasi UI ↔ Bridge daemon lewat Windows named pipe, sedangkan MCP client berkomunikasi lewat stdio JSON-RPC.
+Iris adalah workspace Cargo dengan 13 crate. Semua komponen berbagi satu database SQLite lokal; komunikasi UI ↔ Bridge daemon lewat Windows named pipe, sedangkan MCP client lokal berkomunikasi lewat stdio JSON-RPC. Untuk klien remote, aplikasi Node/TypeScript terpisah di `remote/` (Vercel + Upstash Redis) meneruskan panggilan ke `iris-bridge relay`, yang hanya membuka koneksi keluar dan menjalankan tool lewat jalur `iris-mcp` yang sama.
 
 Iris Desktop memiliki view **Chat**, **Tools**, **Memori** (memory manager + tautan percakapan), **Cari** (pencarian global), dan **Pengaturan**, serta system tray (`tray-icon`) dengan menu Tampilkan Iris / Percakapan Baru / Keluar.
 
@@ -62,9 +62,10 @@ Iris Desktop memiliki view **Chat**, **Tools**, **Memori** (memory manager + tau
 | `iris-tools` | Trait `Tool`, registry, 19 tool lokal (filesystem, PowerShell, git, `browser.*` via CDP, `desktop.*` via Windows UI Automation) dengan validasi argumen, allowlist domain/aplikasi, batas ukuran output, timeout. |
 | `iris-orchestrator` | `ConversationService` (create/append/list/search/summary/context), `ContextBuilder` (history/memory limit + budget karakter + `extractive_summary`), `SearchHit`, `ToolService` (idempotency, permission decision, approval, eksekusi, event), event pipeline. |
 | `iris-core` | Facade aplikasi: memegang config, paths, DB, memory, conversations, context, providers, tools, credential store; dipakai UI/MCP/Bridge; `apply_config`, `provider_reports`, simpan/hapus kredensial, pencatatan usage, `select_provider` (routing otomatis), `handoff_conversation`, `delegate_task` (maks depth 2), `summarize_conversation`, `search_conversations`/`search_history`/`search_memory`, `delete_memory_item`, `conversation_links`/`unlink_conversation`. |
-| `iris-mcp` | MCP server stdio berbasis `rmcp` dengan 17 tool dan instruksi server (termasuk pembatasan handoff/delegasi hanya atas permintaan eksplisit). |
-| `iris-platform` | Windows named pipe server/client (`\\.\pipe\<name>`), registry autostart `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`, dan `CredentialStore` (Windows Credential Manager via `keyring`). |
-| `iris-bridge` | Binary CLI: `mcp`, `daemon`/`run`, `autostart enable|disable|status`. |
+| `iris-mcp` | MCP server stdio berbasis `rmcp` dengan 17 tool dan instruksi server (termasuk pembatasan handoff/delegasi hanya atas permintaan eksplisit); menyediakan `IrisMcpServer::call_tool` publik agar worker relay memakai validasi/idempotency/policy pipeline yang sama. |
+| `iris-platform` | Windows named pipe server/client (`\\.\pipe\<name>`), registry autostart `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`, dan `CredentialStore` (Windows Credential Manager via `keyring`) termasuk entri `relay:worker_token`. |
+| `iris-bridge` | Binary CLI: `mcp`, `daemon`/`run`, `relay [url]` (worker polling keluar ke Vercel; `relay store-token` / `relay clear-token`), `autostart enable|disable|status`. |
+| `remote/` (Node/TS) | Aplikasi Vercel remote MCP relay: `/api/mcp` (Streamable HTTP, `mcp-handler`), `/api/relay/poll`, `/api/relay/result`, `/api/health`; antrean Upstash Redis atau memory store untuk test; lihat `remote/README.md`. |
 | `iris-ui` | Komponen egui: tema gelap, layout sidebar/topbar/chat/tools/memory/search/settings, modal approval, polling background, system tray. |
 | `iris-desktop` | Launcher eframe (`iris-desktop.exe`). |
 | `scripts/package.ps1` + `installer/Iris.wxs` | Build release + WiX MSI per-user ke `%LOCALAPPDATA%\Programs\Iris`, shortcut Start Menu, signing opsional. |
@@ -123,6 +124,14 @@ Tabel `bridge_events`:
 - Perintah: `ping` (version + pong), `status` (service, data dir, jumlah conversation/provider/approval/event), `events` (limit), `approvals` (pending).
 - Autostart: `set_autostart(exe, "daemon", true)` menulis string nilai di `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`; `autostart_enabled()` memeriksa keberadaan nilai tersebut.
 - UI melakukan ping periodik (5 detik) diluar thread UI agar tampilan tetap responsif.
+
+## Remote MCP Relay (Vercel)
+
+- `iris-bridge relay [url]` melakukan polling keluar ke `/api/relay/poll` dengan bearer worker token, mengeksekusi job lewat `IrisMcpServer::call_tool` pada `IrisCore` yang sama, lalu mengirim hasil ke `/api/relay/result` (retry 3×). Tidak ada port TCP lokal yang dibuka.
+- Token worker berasal dari env `IRIS_RELAY_WORKER_TOKEN` atau Windows Credential Manager (`Iris` / `relay:worker_token`); URL relay hanya `http`/`https` tanpa kredensial/query/fragment.
+- Worker menyimpan cache 256 hasil terakhir di memori agar job yang diklaim ulang setelah timeout 30 detik tidak dieksekusi dua kali; polling idle 10 detik dan aktif 300 ms selama 30 detik setelah aktivitas (dapat dikonfigurasi).
+- Gateway Vercel memakai dua token statis terpisah (MCP vs worker), membandingkan token constant-time, dan menyimpan job/hasil sementara di Upstash Redis (hasil TTL 180 detik, take-once). Semua eksekusi tool remote tetap melewati `ToolService`, permission, workspace allowlist, dan approval manusia.
+- Detail deployment dan batasan: [`remote/README.md`](../remote/README.md).
 
 ## Provider, Kredensial & Usage
 

@@ -14,6 +14,8 @@ iris-common = { path = "../iris-common" }
 iris-core = { path = "../iris-core" }
 iris-mcp = { path = "../iris-mcp" }
 iris-platform = { path = "../iris-platform" }
+reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

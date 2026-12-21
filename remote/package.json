@@ -1,0 +1,29 @@
+{
+  "name": "iris-remote-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vercel-hosted remote MCP relay for the local Iris Bridge",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/relay.test.ts tests/upstash.test.ts",
+    "test:upstash": "tsx --test tests/upstash.test.ts",
+    "test:e2e": "tsx --test tests/e2e.test.ts",
+    "test:all": "tsx --test tests/relay.test.ts tests/upstash.test.ts tests/e2e.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@upstash/redis": "^1.41.1",
+    "mcp-handler": "^2.6.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1764,6 +1764,8 @@ dependencies = [
  "iris-core",
  "iris-mcp",
  "iris-platform",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

@@ -1,0 +1,101 @@
+import { Redis } from "@upstash/redis";
+import { MemoryRelayStore, UpstashRelayStore, type RelayStore } from "./store";
+
+export interface RelayConfig {
+  mcpToken: string;
+  workerToken: string;
+  waitMs: number;
+}
+
+export interface RelayRuntime {
+  config: RelayConfig;
+  store: RelayStore;
+}
+
+const DEFAULT_WAIT_MS = 45_000;
+const MIN_WAIT_MS = 3_000;
+const MAX_WAIT_MS = 55_000;
+const MIN_TOKEN_LENGTH = 16;
+
+function firstNonEmpty(env: NodeJS.ProcessEnv, names: string[]): string | undefined {
+  for (const name of names) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function required(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name]?.trim();
+  if (!value) throw new Error(`missing required environment variable ${name}`);
+  return value;
+}
+
+export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
+  const mcpToken = required(env, "IRIS_RELAY_MCP_TOKEN");
+  const workerToken = required(env, "IRIS_RELAY_WORKER_TOKEN");
+
+  if (mcpToken.length < MIN_TOKEN_LENGTH) {
+    throw new Error(`IRIS_RELAY_MCP_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters`);
+  }
+  if (workerToken.length < MIN_TOKEN_LENGTH) {
+    throw new Error(`IRIS_RELAY_WORKER_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters`);
+  }
+  if (mcpToken === workerToken) {
+    throw new Error("IRIS_RELAY_MCP_TOKEN and IRIS_RELAY_WORKER_TOKEN must be different");
+  }
+
+  const rawWait = env.IRIS_RELAY_WAIT_MS?.trim();
+  let waitMs = DEFAULT_WAIT_MS;
+  if (rawWait) {
+    const parsed = Number(rawWait);
+    if (!Number.isFinite(parsed)) {
+      throw new Error("IRIS_RELAY_WAIT_MS must be a number of milliseconds");
+    }
+    waitMs = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, Math.round(parsed)));
+  }
+
+  return { mcpToken, workerToken, waitMs };
+}
+
+let memoryStoreSingleton: MemoryRelayStore | undefined;
+
+export function createRelayStore(env: NodeJS.ProcessEnv = process.env): RelayStore {
+  const kind = (env.IRIS_RELAY_STORE?.trim().toLowerCase() || "upstash") as string;
+
+  if (kind === "memory") {
+    if (env.VERCEL_ENV === "production") {
+      throw new Error("IRIS_RELAY_STORE=memory is not allowed in production");
+    }
+    memoryStoreSingleton ??= new MemoryRelayStore();
+    return memoryStoreSingleton;
+  }
+
+  if (kind !== "upstash") {
+    throw new Error("IRIS_RELAY_STORE must be 'upstash' or 'memory'");
+  }
+
+  const url = firstNonEmpty(env, ["UPSTASH_REDIS_REST_URL", "KV_REST_API_URL"]);
+  const token = firstNonEmpty(env, ["UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_TOKEN"]);
+  if (!url || !token) {
+    throw new Error(
+      "missing Upstash Redis REST credentials (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN)",
+    );
+  }
+  // Keep each request as one direct command: relay polling is intentionally
+  // low-rate and auto-pipelining would only add a JSON pipeline envelope.
+  const redis = new Redis({
+    url,
+    token,
+    enableAutoPipelining: false,
+    automaticDeserialization: false,
+  });
+  return new UpstashRelayStore(redis);
+}
+
+export function createRelayRuntime(env: NodeJS.ProcessEnv = process.env): RelayRuntime {
+  return {
+    config: loadRelayConfig(env),
+    store: createRelayStore(env),
+  };
+}

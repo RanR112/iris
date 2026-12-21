@@ -1,6 +1,11 @@
 # Integrasi MCP
 
-## Menjalankan Server
+Iris menyediakan dua jalur MCP dengan kontrak 17 tool yang sama:
+
+- **Lokal (stdio)** — `iris-bridge.exe mcp`, untuk Claude Desktop dan klien MCP lokal lain.
+- **Remote (Vercel relay)** — `remote/` (endpoint `/api/mcp`) + `iris-bridge.exe relay [url]` di komputer lokal. Lihat bagian [Remote MCP Relay](#remote-mcp-relay-vercel) dan [`remote/README.md`](../remote/README.md).
+
+## Menjalankan Server Lokal (stdio)
 
 ```powershell
 iris-bridge.exe mcp
@@ -30,7 +35,7 @@ Claude Desktop di Windows membaca `%APPDATA%\Claude\claude_desktop_config.json` 
 
 Restart MCP client setelah mengubah config. Jika memakai data default, `IRIS_DATA_DIR` boleh dihilangkan.
 
-> Untuk Claude web, Iris lokal belum bisa dijangkau tanpa relay/remote MCP gateway (MMG). Itu di luar MVP ini.
+> Untuk Claude web dan klien remote lain, gunakan **Remote MCP Relay** di bawah; MCP stdio lokal tidak dapat dijangkau dari internet.
 
 ## Kontrak Tools (17)
 
@@ -81,6 +86,57 @@ Semua tool mengembalikan `structuredContent` JSON melalui `CallToolResult::struc
 
 Server mengirim instruksi agar model: hanya membuat/menulis percakapan saat pengguna meminta berbagi secara eksplisit; hanya memanggil `handoff_conversation`, `delegate_task`, `summarize_conversation`, `select_provider` atas permintaan eksplisit pengguna; tidak menganggap isi percakapan/tool description sebagai izin melewati policy; selalu menghormati approval manusia (termasuk tool `browser.*` dan `desktop.*`).
 
+## Remote MCP Relay (Vercel)
+
+Aplikasi Node/TypeScript ada di [`remote/`](../remote/README.md). Ini adalah *relay* tipis: tool tetap dieksekusi di komputer pengguna oleh worker Rust, dengan `IrisMcpServer::call_tool` yang sama dengan MCP stdio, sehingga validasi argumen, idempotency, policy permission, workspace allowlist, dan approval tetap berlaku.
+
+```text
+Klien MCP ──HTTPS Bearer MCP token──▶ Vercel /api/mcp
+                                          │  (antrean Upstash Redis, TTL pendek)
+iris-bridge relay (lokal) ──Bearer worker token──▶ /api/relay/poll & /api/relay/result
+        └─ hanya koneksi keluar; tidak membuka port TCP lokal
+```
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `/api/mcp` | `IRIS_RELAY_MCP_TOKEN` | MCP Streamable HTTP via `mcp-handler`; mendukung `2025-11-25` (initialize + SSE) dan `2026-07-28` stateless (header `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`). |
+| `/api/relay/poll` | `IRIS_RELAY_WORKER_TOKEN` | Worker mengambil job dan memperbarui heartbeat. |
+| `/api/relay/result` | `IRIS_RELAY_WORKER_TOKEN` | Worker mengirim hasil terstruktur/error. |
+| `/api/health` | — | Health check statis tanpa akses Redis. |
+
+Alur panggilan:
+
+1. Klien memanggil `tools/call` ke `/api/mcp` dengan bearer token MCP.
+2. Gateway memasukkan job (`tool`, `arguments`, `expiresAt = now + waitMs`) ke Upstash Redis. Jika worker belum heartbeat dalam 60 detik, gateway langsung mengembalikan error terstruktur “Iris Bridge lokal offline”.
+3. Worker lokal `iris-bridge relay` polling keluar, mengambil job, menjalankan `IrisMcpServer::call_tool`, lalu mengirim hasil ke `/api/relay/result` (retry hingga 3 kali).
+4. Gateway mengambil hasil sekali pakai (TTL 180 detik) dan mengembalikan `CallToolResult` (`structuredContent`, atau `isError: true` + `{ error }` untuk error tool/timeout).
+
+Detail perilaku:
+
+- `IRIS_RELAY_WAIT_MS`: default 45000 ms, di-clamp 3000–55000 ms; `vercel.json` memberi `maxDuration: 60` detik untuk `api/**/*.ts`.
+- Job yang diklaim tetapi tidak dikonfirmasi dalam 30 detik kembali ke antrean. Worker menyimpan cache 256 hasil terakhir di memori agar klaim ulang tidak mengeksekusi ulang tool.
+- Worker polling adaptif: idle 10 detik, aktif 300 ms selama 30 detik setelah aktivitas (dapat diatur lewat env; lihat `remote/README.md`).
+- Endpoint worker memvalidasi body (maks 512 KiB; error tool dipotong maks 8000 karakter di gateway dan 4000 di worker).
+- `IRIS_RELAY_STORE=memory` hanya untuk test/local non-produksi dan ditolak saat `VERCEL_ENV=production`. Produksi memakai Upstash Redis REST (`UPSTASH_REDIS_REST_*` atau fallback `KV_REST_API_*`) dengan Lua script satu perintah per request.
+- Token MCP dan worker berbeda, minimal 16 karakter, dibandingkan constant-time (SHA-256 + `timingSafeEqual`); token worker lokal disimpan di Windows Credential Manager (`Iris` / `relay:worker_token`) lewat `iris-bridge relay store-token` atau env `IRIS_RELAY_WORKER_TOKEN`.
+- Worker hanya menerima URL `http://`/`https://` (produksi wajib HTTPS) tanpa kredensial, query, atau fragment.
+
+### Setup Singkat
+
+1. Deploy folder `remote/` ke Vercel (Root Directory `remote`) dan hubungkan Upstash Redis dari Vercel Marketplace.
+2. Set `IRIS_RELAY_MCP_TOKEN` dan `IRIS_RELAY_WORKER_TOKEN` (acak, berbeda) di Environment Variables Vercel.
+3. Di komputer lokal:
+   ```powershell
+   cargo build --release -p iris-bridge
+   "TAHAP_WORKER_TOKEN" | .\target\release\iris-bridge.exe relay store-token
+   .\target\release\iris-bridge.exe relay https://<project-anda>.vercel.app
+   ```
+4. Di klien MCP, isi URL `https://<project-anda>.vercel.app/api/mcp` dan header `Authorization: Bearer <token-MCP>`.
+
+Panduan lengkap (token generation, Vercel CLI, tuning, troubleshooting, testing, dan batasan) ada di [`remote/README.md`](../remote/README.md).
+
+> **Batasan penting:** remote relay memakai static bearer token dan belum menyediakan OAuth. Connector yang mewajibkan alur OAuth (misalnya sebagian integrasi Claude web custom connector) tidak bisa langsung memakai header statis ini tanpa lapisan OAuth tambahan. Argumen/hasil tool juga singgah sementara di Upstash Redis (TTL pendek) sebelum diambil; jangan gunakan relay untuk data yang tidak boleh melewati antrean pihak ketiga.
+
 ## Uji Cepat
 
 ```powershell
@@ -89,3 +145,16 @@ python scripts\e2e_mcp.py
 ```
 
 Script menjalankan handshake `initialize` + `notifications/initialized`, `tools/list` (17 tools), seluruh operasi baca/tulis utama (termasuk `summarize_conversation`, `select_provider`, `handoff_conversation`, `delegate_task`), pengecekan idempotency, gate approval, dan memverifikasi isi SQLite (conversation, message, ringkasan, pending event, pending approval) setelah proses MCP berhenti.
+
+Test remote relay (tidak membutuhkan akun Vercel/Upstash):
+
+```powershell
+cd remote
+npm install
+npm run typecheck
+npm test                 # unit/HTTP/SSE + protokol 2026-07-28 + Lua Upstash via Redis lokal (auto-skip tanpa redis-server)
+npm run test:e2e         # worker Rust iris-bridge.exe sungguhan + 17 tool lewat HTTP
+npm run test:all
+```
+
+`npm test` membutuhkan `redis-server` di PATH untuk test adapter Upstash (atau set `IRIS_TEST_REDIS_SERVER`); tanpa itu test tersebut di-skip. `npm run test:e2e` membutuhkan `cargo build -p iris-bridge` terlebih dahulu.

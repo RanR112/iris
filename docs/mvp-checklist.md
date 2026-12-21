@@ -60,7 +60,7 @@ Cakupan test Rust:
 | Tool lokal dasar | Selesai (19 tool: 9 dasar + 4 browser + 6 desktop) | filesystem, PowerShell, git, CDP browser, UIA desktop |
 | Audit log tool/approval | Selesai | `tool_executions`, `approvals` |
 | Tidak ada ekstraksi cookie/session token | Selesai | tidak ada kode semacam itu; provider hanya jalur resmi |
-| Remote MCP gateway (Claude web) | Belum | dijadwalkan; lihat `docs/provider-feasibility.md` |
+| Remote MCP relay (`remote/` di Vercel + `iris-bridge relay`) | Selesai (static bearer; OAuth belum) | `/api/mcp` Streamable HTTP + Upstash Redis + worker outbound; 17 tools sama; test lokal/E2E lulus; lihat `remote/README.md` |
 | Browser/desktop tools | Selesai (Phase 5) | `browser.*` CDP profil terkelola + allowlist domain; `desktop.*` UIA + allowlist app; approval `ask`; live test ignored lulus |
 | Advanced orchestration | Selesai (Phase 6) | budget konteks + auto-summary, routing `auto`, handoff + event, delegasi depth 2, memory manager/link viewer/search global |
 | Credential Manager/DPAPI | Selesai untuk API key | `WindowsCredentialStore` (`keyring` windows-native), Settings simpan/hapus, test roundtrip nyata |

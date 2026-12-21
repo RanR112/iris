@@ -2,7 +2,7 @@
 
 Iris adalah aplikasi desktop Windows **local-first** yang menyatukan percakapan AI dari beberapa provider/client (Claude via MCP, OpenCode, Codex CLI, OpenAI-compatible API, Google Gemini API, dan provider lokal untuk demo) di atas satu *harness* bersama: riwayat percakapan, shared memory, antrean event untuk sinkronisasi eksplisit, serta eksekusi tool lokal dengan permission dan approval.
 
-Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini mencakup **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe), **Phase 4 — Provider/Agent Adapters & Credential Management**, **Phase 5 — Browser/Desktop Automation**, dan **Phase 6 — Advanced Orchestration** (context budget + auto-summary, routing provider, handoff, delegasi agent), ditambah system tray dan pipeline installer MSI per-user.
+Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini mencakup **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe), **Phase 4 — Provider/Agent Adapters & Credential Management**, **Phase 5 — Browser/Desktop Automation**, dan **Phase 6 — Advanced Orchestration** (context budget + auto-summary, routing provider, handoff, delegasi agent), ditambah system tray, pipeline installer MSI per-user, dan **Remote MCP Relay** Node/TypeScript untuk Vercel dengan worker Rust outbound `iris-bridge relay`.
 
 > Prinsip utama: **tidak ada ekstraksi cookie/session token** dari akun web gratis. Integrasi hanya lewat jalur resmi (MCP, CLI/agent runtime, official API) dan sinkronisasi percakapan selalu **eksplisit** oleh pengguna.
 
@@ -10,9 +10,11 @@ Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Imp
 
 - **Iris Desktop (egui/eframe)** — sidebar percakapan, chat multi-provider + mode **Auto (routing cerdas)**, tombol eksplisit `○ Bagikan ke MCP`, panel **Tools**, **Memori** (memory manager + tautan percakapan), **Cari** (pencarian global percakapan/pesan/memori), **Pengaturan** (permission, browser/desktop, konteks, provider), modal approval, status Bridge, notifikasi event MCP. System tray menyediakan menu Tampilkan Iris / Percakapan Baru / Keluar.
 - **Iris Core** — facade tunggal untuk UI, MCP, dan Bridge: conversation, message, context builder, memory, provider, tool execution, event queue, routing provider, handoff, delegasi agent, pencarian global.
-- **Iris Bridge** — dua mode:
+- **Iris Bridge** — tiga mode:
   - `iris-bridge mcp`: MCP server stdio (17 tools) untuk Claude Desktop / MCP client lain.
   - `iris-bridge daemon`: daemon background Windows named pipe `\\.\pipe\iris_bridge`, tetap hidup walau UI ditutup, plus autostart login via `HKCU\...\Run`.
+  - `iris-bridge relay [url]`: worker remote MCP yang polling keluar ke relay Vercel (tanpa membuka port masuk), plus `relay store-token` / `relay clear-token` untuk token worker di Windows Credential Manager.
+- **Remote MCP Relay (Vercel)** — aplikasi TypeScript di [`remote/`](remote/README.md) (MCP Streamable HTTP `/api/mcp`, antrean Upstash Redis, auth bearer token terpisah untuk klien MCP dan worker). Menjalankan 17 tool yang sama lewat `IrisMcpServer::call_tool` di komputer lokal, sehingga permission/approval/workspace policy tetap berlaku. Detail deployment: [`remote/README.md`](remote/README.md).
 - **Penyimpanan lokal SQLite (WAL)** di `%APPDATA%\Iris\iris.db` (atau `IRIS_DATA_DIR`).
 - **Event queue persisten** (`bridge_events`) dengan idempotency key; event dari MCP tersimpan saat UI tertutup dan dikonsumsi saat UI dibuka.
 - **Permission & workspace policy** — allowlist root workspace, kategori tool, keputusan `allow / ask / deny`, approval manusia, audit trail di `tool_executions` dan `approvals`.
@@ -139,10 +141,29 @@ Tools MCP yang tersedia (17):
 
 Alur eksplisit: pengguna menandai percakapan di Desktop dengan tombol **Bagikan ke MCP** (bintang/lingkaran di sidebar). Claude memanggil `get_active_conversation` / `get_conversation_context`, lalu `append_message` dengan `idempotency_key`. Semua panggilan MCP menulis ke SQLite dan event queue; UI mengambil event `pending` dan menyegarkan tampilan. `handoff_conversation`, `delegate_task`, dan `summarize_conversation` hanya boleh dipanggil atas permintaan eksplisit pengguna; instruksi server MCP menegaskan hal ini. Detail kontrak: [`docs/mcp-integration.md`](docs/mcp-integration.md).
 
+## Remote MCP Relay (Vercel)
+
+Untuk klien MCP remote, deploy folder [`remote/`](remote/README.md) ke Vercel dengan Upstash Redis dari Marketplace, lalu jalankan worker di komputer lokal:
+
+```powershell
+# di Vercel: set IRIS_RELAY_MCP_TOKEN, IRIS_RELAY_WORKER_TOKEN (acak, berbeda),
+# dan UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN (atau KV_REST_API_*)
+
+# di komputer lokal
+cargo build --release -p iris-bridge
+.\target\release\iris-bridge.exe relay store-token   # baca worker token dari stdin
+.\target\release\iris-bridge.exe relay https://<project-anda>.vercel.app
+```
+
+Klien MCP memakai URL `https://<project-anda>.vercel.app/api/mcp` dengan header `Authorization: Bearer <IRIS_RELAY_MCP_TOKEN>`. Relay mendukung klien Streamable HTTP legacy `2025-11-25` maupun stateless `2026-07-28`. Worker hanya membuat koneksi keluar; argumen/hasil tool singgah sementara di Upstash Redis (TTL pendek). Saat ini autentikasi memakai static bearer token (belum ada OAuth), jadi connector yang mewajibkan OAuth memerlukan lapisan tambahan. Panduan lengkap ada di [`remote/README.md`](remote/README.md).
+
 ## Iris Bridge Daemon & Autostart
 
 ```powershell
 iris-bridge.exe daemon              # pipe \\.\pipe\iris_bridge
+iris-bridge.exe relay https://<project-anda>.vercel.app
+iris-bridge.exe relay store-token
+iris-bridge.exe relay clear-token
 iris-bridge.exe autostart enable    # daftarkan ke HKCU\...\Run
 iris-bridge.exe autostart disable
 iris-bridge.exe autostart status
@@ -250,6 +271,18 @@ python scripts\e2e_pipe.py     # named pipe daemon: ping/status/events/unknown
 
 Script memakai `IRIS_DATA_DIR` sementara dan membersihkannya setelah selesai.
 
+Test remote relay (tanpa kebutuhan akun Vercel/Upstash; test Upstash memakai `redis-server` lokal dan auto-skip bila tidak ada):
+
+```powershell
+cd remote
+npm install
+npm run typecheck
+npm test                 # relay unit/HTTP/SSE + protokol 2026-07-28 + Lua Upstash via Redis lokal
+cargo build -p iris-bridge
+npm run test:e2e         # worker Rust iris-bridge.exe sungguhan + 17 tool lewat HTTP
+npm run test:all
+```
+
 Checklist manual UI: [`docs/mvp-checklist.md`](docs/mvp-checklist.md).
 
 ## Struktur Repositori
@@ -266,11 +299,12 @@ crates/
   iris-core           facade tunggal untuk UI/MCP/Bridge + routing/handoff/delegasi/search
   iris-mcp            MCP server stdio (rmcp, 17 tools)
   iris-platform       Windows named pipe, autostart registry HKCU, Credential Manager
-  iris-bridge         CLI: mcp | daemon | autostart
+  iris-bridge         CLI: mcp | daemon | relay [url] (worker outbound Vercel)
   iris-ui             aplikasi egui (tema, app, modal approval, view, memory/search, system tray)
   iris-desktop        launcher eframe
 migrations/          0001_init.sql, 0002_provider_usage.sql
 scripts/              e2e_mcp.py, e2e_pipe.py, package.ps1
+remote/               aplikasi Vercel remote MCP relay (TypeScript, mcp-handler, Upstash Redis) + tests
 docs/                 arsitektur, keputusan, MCP, keamanan, provider, checklist MVP
 resources/            placeholder prompt/aset (tahap lanjut)
 installer/            Iris.wxs (MSI per-user), README.md
@@ -291,13 +325,15 @@ Sudah berjalan:
 - [x] **Phase 6**: context budget + ringkasan otomatis deterministik, routing provider otomatis (`auto`), handoff eksplisit lintas provider, delegasi task agent-to-agent (maks depth 2), UI memory manager/link viewer/pencarian global.
 - [x] System tray (Tampilkan Iris / Percakapan Baru / Keluar).
 - [x] Installer MSI per-user (WiX) + pipeline Authenticode signing opsional (`scripts/package.ps1`).
+- [x] **Remote MCP Relay (Vercel + Upstash Redis)** + worker Rust outbound `iris-bridge relay` (worker token di Windows Credential Manager/env), 17 tools yang sama dengan MCP lokal; lihat [`remote/README.md`](remote/README.md).
 
 Belum diimplementasikan (tahap berikut sesuai rancangan):
 
-- [ ] Remote MCP/relay (MMG gateway) agar Claude web bisa menjangkau Iris lokal.
-- [ ] Login akun web resmi end-to-end di dalam Iris (mis. OAuth/device login); saat ini akun resmi memakai CLI yang sudah login (OpenCode/Codex) atau API key di Credential Manager.
+- [ ] OAuth/device login end-to-end di dalam Iris (termasuk OAuth authorization server untuk remote MCP connector yang mewajibkannya); saat ini akun resmi memakai CLI yang sudah login (OpenCode/Codex) atau API key di Credential Manager, dan remote relay memakai static bearer token.
 - [ ] Auto-update dan MSIX packaging.
 - [ ] Enkripsi at-rest untuk SQLite/`config.toml`.
+
+Catatan status remote relay: implementasi dan test lokal lulus (unit/HTTP/SSE, protokol MCP `2026-07-28`, adapter Upstash terhadap `redis-server` lokal, dan E2E worker Rust + 17 tool). Deployment live ke akun Vercel/Upstash pengguna belum dijalankan dari repo ini.
 
 Dokumen lain:
 
