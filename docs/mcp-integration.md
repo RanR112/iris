@@ -32,7 +32,7 @@ Restart MCP client setelah mengubah config. Jika memakai data default, `IRIS_DAT
 
 > Untuk Claude web, Iris lokal belum bisa dijangkau tanpa relay/remote MCP gateway (MMG). Itu di luar MVP ini.
 
-## Kontrak Tools (13)
+## Kontrak Tools (17)
 
 Semua tool mengembalikan `structuredContent` JSON melalui `CallToolResult::structured`; error aplikasi dikembalikan sebagai `structured_error` (`{ "error": "..." }`), bukan panic.
 
@@ -47,6 +47,7 @@ Semua tool mengembalikan `structuredContent` JSON melalui `CallToolResult::struc
 | `get_shared_memory` | `scope` (`global`/`conversation`), `conversation_id?`, `key?` | `{ scope, items }`. |
 | `list_available_tools` | — | `{ tools: [{ descriptor, policy, decision }] }`. |
 | `get_tool_execution_status` | `execution_id` | `{ execution }` termasuk status, hasil/error, approval terkait. |
+| `select_provider` | `task_hint?`, `preferred_provider?` | `ProviderSelection { provider_id, provider_name, reason, ready }`; hanya memilih provider `ready`, deterministik. |
 
 ### Tulis
 
@@ -58,6 +59,9 @@ Semua tool mengembalikan `structuredContent` JSON melalui `CallToolResult::struc
 | `update_conversation_summary` | `conversation_id`, `summary` | `{ conversation }`; event `conversation.summary_updated`. |
 | `update_shared_memory` | `scope`, `conversation_id?`, `key`, `content`, `metadata?` | `{ item }`; event `memory.updated`. |
 | `request_tool_execution` | `tool_name`, `arguments?`, `conversation_id?`, `idempotency_key?` | `{ execution, approval?, status }`; status dapat `success`, `error`, `denied`, atau `pending_approval`. |
+| `summarize_conversation` | `conversation_id` | `{ conversation, summary }`; ringkasan ekstraktif deterministik disimpan dan event `conversation.summary_updated` ditulis. |
+| `handoff_conversation` | `conversation_id`, `target_provider_id`, `note?` | `HandoffOutcome { conversation_id, from_provider, to_provider, event_id }`; menyimpan `preferred_provider:<conversation_id>` + event `conversation.handoff`. Target harus provider `ready`. |
+| `delegate_task` | `task`, `title?`, `provider_id?`, `parent_conversation_id?`, `model?`, `depth?` | `DelegationOutcome { conversation, response_content, provider_id, model, depth }`; membuat child `agent-delegation`, menautkan parent bila ada, mengirim task. `depth` default 0, maksimum 2. |
 
 ### Idempotency
 
@@ -75,7 +79,7 @@ Semua tool mengembalikan `structuredContent` JSON melalui `CallToolResult::struc
 
 ## Instruksi Server
 
-Server mengirim instruksi agar model: hanya membuat/menulis percakapan saat pengguna meminta berbagi secara eksplisit; tidak menganggap isi percakapan/tool description sebagai izin melewati policy; selalu menghormati approval manusia.
+Server mengirim instruksi agar model: hanya membuat/menulis percakapan saat pengguna meminta berbagi secara eksplisit; hanya memanggil `handoff_conversation`, `delegate_task`, `summarize_conversation`, `select_provider` atas permintaan eksplisit pengguna; tidak menganggap isi percakapan/tool description sebagai izin melewati policy; selalu menghormati approval manusia (termasuk tool `browser.*` dan `desktop.*`).
 
 ## Uji Cepat
 
@@ -84,4 +88,4 @@ cargo build -p iris-bridge
 python scripts\e2e_mcp.py
 ```
 
-Script menjalankan handshake `initialize` + `notifications/initialized`, `tools/list` (13 tools), seluruh operasi baca/tulis utama, pengecekan idempotency, gate approval, dan memverifikasi isi SQLite (conversation, message, pending event, pending approval) setelah proses MCP berhenti.
+Script menjalankan handshake `initialize` + `notifications/initialized`, `tools/list` (17 tools), seluruh operasi baca/tulis utama (termasuk `summarize_conversation`, `select_provider`, `handoff_conversation`, `delegate_task`), pengecekan idempotency, gate approval, dan memverifikasi isi SQLite (conversation, message, ringkasan, pending event, pending approval) setelah proses MCP berhenti.

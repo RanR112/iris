@@ -94,12 +94,85 @@ impl Default for BridgeConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserConfig {
+    /// CDP port for the dedicated Iris-managed browser profile.
+    pub cdp_port: u16,
+    /// Optional browser executable; empty auto-detects Edge/Chrome.
+    pub executable: String,
+    /// Domain allowlist: exact host, `*.example.com`, or `*` for any
+    /// http/https domain. Non-web schemes are always rejected.
+    pub allowed_domains: Vec<String>,
+    /// Launch the managed browser headless (no visible window).
+    pub headless: bool,
+    /// Navigation/capture timeout in milliseconds.
+    pub timeout_ms: u64,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            cdp_port: 9222,
+            executable: String::new(),
+            allowed_domains: vec!["*".to_string()],
+            headless: true,
+            timeout_ms: 15_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopConfig {
+    /// Allowed application executables (e.g. `notepad.exe`) or `*`.
+    pub allowed_apps: Vec<String>,
+    /// UI Automation operation timeout in milliseconds.
+    pub timeout_ms: u64,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            allowed_apps: vec!["*".to_string()],
+            timeout_ms: 10_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContextConfig {
+    /// Maximum number of newest messages considered for a request.
+    pub history_limit: usize,
+    /// Maximum relevant memory items injected into the system prompt.
+    pub memory_limit: usize,
+    /// Soft character budget for conversation history sent to providers.
+    pub max_chars: usize,
+    /// Newest messages always kept even when the budget is tight.
+    pub keep_recent_messages: usize,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        Self {
+            history_limit: 40,
+            memory_limit: 5,
+            max_chars: 48_000,
+            keep_recent_messages: 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct IrisConfig {
     pub workspace: WorkspaceConfig,
     pub permissions: PermissionConfig,
     pub providers: ProvidersConfig,
+    pub browser: BrowserConfig,
+    pub desktop: DesktopConfig,
+    pub context: ContextConfig,
     pub active_provider: String,
     pub bridge: BridgeConfig,
 }
@@ -135,6 +208,9 @@ pub fn default_config(paths: &IrisPaths) -> IrisConfig {
         },
         permissions: PermissionConfig::default(),
         providers: ProvidersConfig::default(),
+        browser: BrowserConfig::default(),
+        desktop: DesktopConfig::default(),
+        context: ContextConfig::default(),
         active_provider: "iris-echo".to_string(),
         bridge: BridgeConfig::default(),
     }
@@ -188,6 +264,9 @@ mod tests {
         assert_eq!(config.permissions.filesystem_write, PermissionAction::Ask);
         assert_eq!(config.permissions.terminal, PermissionAction::Ask);
         assert_eq!(config.permissions.git_write, PermissionAction::Ask);
+        assert_eq!(config.browser.allowed_domains, vec!["*".to_string()]);
+        assert_eq!(config.desktop.allowed_apps, vec!["*".to_string()]);
+        assert!(config.context.max_chars >= 10_000);
     }
 
     #[test]

@@ -120,6 +120,33 @@ impl Database {
         Ok(out)
     }
 
+    pub fn delete_memory(&self, id: &str) -> Result<bool> {
+        let conn = self.lock();
+        let changed = conn.execute("DELETE FROM memory_items WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    /// Search memory across global and all conversation scopes.
+    pub fn search_all_memory(&self, query: &str, limit: usize) -> Result<Vec<MemoryItem>> {
+        let escaped = query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM memory_items
+             WHERE key LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\'
+             ORDER BY updated_at DESC, key ASC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64], row_to_memory)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     /// Naive relevance retrieval: tokenizes the query and matches key/content.
     /// Used by the context builder instead of injecting every memory item.
     pub fn search_memory(

@@ -15,7 +15,8 @@ Dokumen ini merangkum jalur integrasi yang layak untuk Iris sesuai prinsip **han
 | **Claude web (free/web)** | Belum (di luar MVP) | Akan butuh remote MCP/connector resmi (relay MMG) | Tidak boleh otomasi UI/cookie | Rancangan menyebut MMG gateway; belum diimplementasikan. |
 | **ChatGPT web / desktop** | Belum | Tidak ada API publik untuk menyuntikkan harness; integrasi resmi adalah API | Otomasi web berisiko melanggar ToS | Opsi resmi: OpenAI API (sudah didukung lewat provider OpenAI-compatible) atau Codex CLI. |
 | **Gemini web** | Belum | Integrasi resmi: Gemini API (sudah diimplementasikan) | Otomasi web berisiko melanggar ToS | Gunakan provider `google-gemini`, bukan otomasi web. |
-| **Browser/Desktop automation** | Kategori policy ada, tool belum | Akan memakai API/UI Automation resmi | Perlu approval (`browser`/`desktop` default `ask`) | Dijadwalkan setelah MVP. |
+| **Browser automation** | Diimplementasikan (Phase 5) | Chrome/Edge terkelola via CDP WebSocket, profil terpisah, allowlist domain | Resmi: remote debugging protocol Chromium; tanpa cookie/profil pribadi | `browser.*` default `ask` + approval; hanya `http`/`https`; marker `managed.json` mencegah attach ke endpoint asing. |
+| **Desktop automation** | Diimplementasikan (Phase 5) | Windows UI Automation (`uiautomation` + `windows` 0.101), allowlist aplikasi | API OS resmi; hanya sesi Windows interaktif | `desktop.*` default `ask` + approval; password di-mask; screenshot desktop penuh hanya jika allowlist `*`. |
 
 ## Keputusan Implementasi
 
@@ -34,12 +35,13 @@ Dokumen ini merangkum jalur integrasi yang layak untuk Iris sesuai prinsip **han
 
 5. **Normalisasi error & usage**: semua adapter memetakan kegagalan ke kategori tetap (`auth`, `rate_limited`, `quota_exceeded`, `not_found`, `network`, `timeout`, `command`, `invalid_response`, `http`, dll.). Usage resmi dinormalisasi (`prompt_tokens`, `completion_tokens`, `total_tokens`, `provider_raw`) dan disimpan di `provider_usage`.
 
-## Rencana Tahap Berikut
+## Status Tahap Berikut
 
-- Remote MCP gateway (MMG) dengan autentikasi dan allowlist eksplisit agar Claude web dapat mengakses Iris lokal.
-- Tool `browser.*` / `desktop.*` di atas API resmi dengan approval ketat.
-- UI memory manager, link viewer, dan pencarian global.
-- Login akun web resmi (OAuth/device flow) bila provider menyediakan jalur resmi yang sesuai.
-- System tray, installer MSI/MSIX, dan code signing.
+- Remote MCP gateway (MMG) dengan autentikasi dan allowlist eksplisit agar Claude web dapat mengakses Iris lokal — **belum**.
+- Tool `browser.*` / `desktop.*` di atas API resmi dengan approval ketat — **selesai (Phase 5)**; lihat `docs/security.md` dan `docs/architecture.md`.
+- UI memory manager, link viewer, dan pencarian global — **selesai**.
+- Orchestration lanjutan: budget konteks + auto-summary, routing `auto`, handoff, delegasi — **selesai (Phase 6)**.
+- Login akun web resmi (OAuth/device flow) bila provider menyediakan jalur resmi yang sesuai — **belum**.
+- System tray — **selesai**; installer MSI per-user — **selesai**; MSIX, auto-update, dan signing dengan sertifikat penerbit nyata — **belum**.
 
 Setiap penambahan provider wajib melewati review: apakah jalurnya resmi/terdokumentasi, apakah memerlukan ekstraksi sesi/cookie (jika ya → ditolak), dan apakah data yang dikirim dibatasi pada percakapan yang dibagikan eksplisit.

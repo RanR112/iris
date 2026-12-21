@@ -9,13 +9,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use iris_common::now_ms;
+use iris_common::{BrowserConfig, DesktopConfig, now_ms};
 use iris_permissions::{PermissionManager, RiskLevel, ToolCategory};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const MAX_FILE_READ_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_OUTPUT_CHARS: usize = 32_000;
+pub mod browser;
+#[cfg(windows)]
+pub mod desktop;
+mod winutil;
+
+pub(crate) const MAX_FILE_READ_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_OUTPUT_CHARS: usize = 32_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDescriptor {
@@ -29,6 +34,9 @@ pub struct ToolDescriptor {
 #[derive(Debug, Clone)]
 pub struct ToolContext {
     pub permissions: PermissionManager,
+    pub browser: BrowserConfig,
+    pub desktop: DesktopConfig,
+    pub data_dir: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +80,9 @@ impl ToolRegistry {
         registry.register(Arc::new(GitStatusTool));
         registry.register(Arc::new(GitDiffTool));
         registry.register(Arc::new(GitCommitTool));
+        browser::register(&mut registry);
+        #[cfg(windows)]
+        desktop::register(&mut registry);
         registry
     }
 
@@ -109,15 +120,15 @@ impl Default for ToolRegistry {
     }
 }
 
-fn parse_args<T: for<'de> Deserialize<'de>>(args: &Value) -> Result<T, ToolError> {
+pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(args: &Value) -> Result<T, ToolError> {
     serde_json::from_value(args.clone()).map_err(|e| ToolError::InvalidArguments(e.to_string()))
 }
 
-fn access(err: iris_permissions::PermissionError) -> ToolError {
+pub(crate) fn access(err: iris_permissions::PermissionError) -> ToolError {
     ToolError::Access(err.to_string())
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
     } else {
@@ -713,7 +724,15 @@ mod tests {
             ..Default::default()
         };
         let permissions = PermissionManager::from_config(&cfg).unwrap();
-        (ToolContext { permissions }, root)
+        (
+            ToolContext {
+                permissions,
+                browser: BrowserConfig::default(),
+                desktop: DesktopConfig::default(),
+                data_dir: root.clone(),
+            },
+            root,
+        )
     }
 
     #[tokio::test]

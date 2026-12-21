@@ -1,5 +1,9 @@
+use std::path::PathBuf;
+
 use anyhow::{Result, anyhow, bail};
-use iris_common::{Approval, ApprovalStatus, ToolExecution, ToolExecutionStatus};
+use iris_common::{
+    Approval, ApprovalStatus, BrowserConfig, DesktopConfig, ToolExecution, ToolExecutionStatus,
+};
 use iris_database::Database;
 use iris_permissions::{Decision, PermissionManager};
 use iris_tools::{ToolContext, ToolDescriptor, ToolRegistry};
@@ -31,14 +35,27 @@ pub struct ToolService {
     db: Database,
     tools: ToolRegistry,
     permissions: PermissionManager,
+    browser: BrowserConfig,
+    desktop: DesktopConfig,
+    data_dir: PathBuf,
 }
 
 impl ToolService {
-    pub fn new(db: Database, tools: ToolRegistry, permissions: PermissionManager) -> Self {
+    pub fn new(
+        db: Database,
+        tools: ToolRegistry,
+        permissions: PermissionManager,
+        browser: BrowserConfig,
+        desktop: DesktopConfig,
+        data_dir: PathBuf,
+    ) -> Self {
         Self {
             db,
             tools,
             permissions,
+            browser,
+            desktop,
+            data_dir,
         }
     }
 
@@ -226,6 +243,9 @@ impl ToolService {
                 .update_tool_execution(&exec.id, ToolExecutionStatus::Running, None)?;
         let ctx = ToolContext {
             permissions: self.permissions.clone(),
+            browser: self.browser.clone(),
+            desktop: self.desktop.clone(),
+            data_dir: self.data_dir.clone(),
         };
         let result = self
             .tools

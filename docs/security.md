@@ -38,18 +38,26 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
    - API key `openai-compatible` dan `google-gemini` dibaca dari environment variable lebih dulu, lalu Windows Credential Manager (service `Iris`, username `provider:<id>:api_key`). Key dapat disimpan/dihapus dari Settings; input UI ter-mask dan secret tidak pernah dibaca balik ke UI, ditulis ke `config.toml`/SQLite, atau dimasukkan ke log/event. Tabel `accounts` hanya menyimpan status `connected`/`disconnected`.
    - Adapter CLI (OpenCode/Codex) hanya menjalankan executable yang terpasang dan login oleh pengguna; Codex dipaksa `--sandbox read-only` dan prompt dikirim via stdin.
 
-7. **Idempotensi & audit**
+7. **Browser & desktop automation**
+   - Browser hanya menjalankan Chrome/Edge dengan profil terkelola khusus `<data_dir>\browser\profile` dan port CDP terkonfigurasi; marker `managed.json` (port + PID + `process_alive`) mencegah attach ke endpoint debug milik browser pengguna. Hanya URL `http`/`https` yang lolos allowlist host (`exact`, `*.domain`, `*`); skema `javascript:`, `file:`, `data:`, `chrome:`, `about:` ditolak. Tool `browser.*` berada di kategori `browser` (default `ask`).
+   - Desktop memakai Windows UI Automation resmi; window hanya boleh dari executable di `desktop.allowed_apps` (default `*`, dapat dipersempit; daftar kosong menolak semua). Nilai kontrol password di-mask dan tidak pernah dikembalikan. Screenshot seluruh desktop hanya diizinkan bila allowlist berisi `*`; screenshot window target tetap dibatasi allowlist app. Tool `desktop.*` berada di kategori `desktop` (default `ask`).
+   - Screenshot disimpan ke `.iris\artifacts\` di dalam root workspace yang tervalidasi (atau path workspace eksplisit yang lolos `validate_path`).
+   - Kedua kategori melewati `ToolService` yang sama: default `ask` berarti setiap aksi browser/desktop dari UI maupun MCP memerlukan approval manusia di Iris Desktop; output dibatasi 32.000 karakter.
+   - GUI memakai system tray (`tray-icon`); menu hanya Tampilkan Iris / Percakapan Baru / Keluar dan tidak menambah akses data. Installer MSI per-user berjalan tanpa admin dan mendukung Authenticode signing; repo tidak menyimpan sertifikat/private key.
+
+8. **Idempotensi & audit**
    - `idempotency_key` unik mencegah duplikasi pesan/tool/event saat retry.
    - Riwayat `tool_executions` (argumen, hasil, status, waktu) dan `approvals` (keputusan, waktu) tersimpan lokal sebagai audit trail.
 
 ## Batasan & Pekerjaan Lanjutan
 
-- Database SQLite dan `config.toml` belum dienkripsi at-rest; lindungi folder `%APPDATA%\Iris` dengan izin NTFS/DPAPI. Metadata usage (`provider_usage`) dan riwayat chat tersimpan polos di SQLite.
+- Database SQLite dan `config.toml` belum dienkripsi at-rest; lindungi folder `%APPDATA%\Iris` dengan izin NTFS/DPAPI. Metadata usage (`provider_usage`), ringkasan otomatis, dan riwayat chat tersimpan polos di SQLite.
 - API key sudah memakai Windows Credential Manager, tetapi belum ada login web/OAuth end-to-end di dalam aplikasi (akun CLI tetap login lewat tool masing-masing).
 - Belum ada rate limiting/allowlist perintah PowerShell; saat ini mengandalkan approval manusia + timeout.
-- Belum ada signing binary/installer; distribusi release perlu code signing.
+- Binary/MSI dapat ditandatangani lewat `scripts/package.ps1 -Sign`, tetapi sertifikat Authenticode harus disediakan penerbit; build default tidak ditandatangani.
 - Named pipe mengandalkan ACL default Windows untuk user yang sama; hardening ACL tambahan dapat ditambahkan di tahap service.
-- Tool `browser` dan `desktop` belum diimplementasikan sehingga belum ada permukaan risiko tersebut.
+- Browser automation memakai port CDP lokal dan profil terkelola; jangan arahkan `browser.executable` ke profil browser pribadi. Tool browser/desktop tetap berisiko tinggi sehingga approval manusia wajib ditinjau, jangan ubah permission menjadi `allow` tanpa alasan.
+- Remote MCP gateway (MMG) belum ada; tidak ada port TCP yang dibuka untuk MCP.
 
 ## Praktik Penggunaan yang Disarankan
 
@@ -57,3 +65,4 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
 - Tetap set `filesystem_write`, `terminal`, `git_write` ke `ask` kecuali Anda memahami risikonya.
 - Tinjau argumen tool pada modal approval sebelum menyetujui, terutama `terminal.run_powershell` dan `fs.delete_path`.
 - Gunakan `IRIS_DATA_DIR` terpisah untuk eksperimen/testing.
+- Persempit `desktop.allowed_apps` dan `browser.allowed_domains` sesuai kebutuhan; biarkan hanya aplikasi/domain yang benar-benar dipakai.

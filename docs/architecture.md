@@ -2,6 +2,8 @@
 
 Iris adalah workspace Cargo dengan 13 crate. Semua komponen berbagi satu database SQLite lokal; komunikasi UI ↔ Bridge daemon lewat Windows named pipe, sedangkan MCP client berkomunikasi lewat stdio JSON-RPC.
 
+Iris Desktop memiliki view **Chat**, **Tools**, **Memori** (memory manager + tautan percakapan), **Cari** (pencarian global), dan **Pengaturan**, serta system tray (`tray-icon`) dengan menu Tampilkan Iris / Percakapan Baru / Keluar.
+
 ## Diagram Komponen
 
 ```text
@@ -31,7 +33,7 @@ Iris adalah workspace Cargo dengan 13 crate. Semua komponen berbagi satu databas
                            v             v             v
                     +-----------+ +-----------+ +---------------+
                     | iris-     | | iris-     | | iris-tools    |
-                    | memory    | | providers | | (9 built-in)  |
+                    | memory    | | providers | | (19 built-in) |
                     +-----+-----+ +-----+-----+ +-------+-------+
                           |             |               |
                           +-------------+-------+-------+
@@ -57,21 +59,32 @@ Iris adalah workspace Cargo dengan 13 crate. Semua komponen berbagi satu databas
 | `iris-memory` | CRUD shared memory global/conversation dengan unique key dan metadata JSON. |
 | `iris-permissions` | `PermissionManager`: mapping kategori tool → `PermissionAction`, validasi path dalam root workspace, penolakan `..`, canonicalize ancestor, symlink escape check. |
 | `iris-providers` | Trait `ProviderAdapter` + registry; implementasi `iris-echo`, `opencode` CLI, `codex` CLI, `openai-compatible` HTTP, `google-gemini` HTTP; normalisasi error & usage. |
-| `iris-tools` | Trait `Tool`, registry, 9 tool lokal dengan validasi argumen, batas ukuran output, timeout PowerShell. |
-| `iris-orchestrator` | `ConversationService` (create/append/list/search/summary/context), `ContextBuilder`, `ToolService` (idempotency, permission decision, approval, eksekusi, event), event pipeline. |
-| `iris-core` | Facade aplikasi: memegang config, paths, DB, memory, conversations, context, providers, tools, credential store; dipakai UI/MCP/Bridge; `apply_config`, `provider_reports`, simpan/hapus kredensial, pencatatan usage. |
-| `iris-mcp` | MCP server stdio berbasis `rmcp` dengan 13 tool dan instruksi server. |
+| `iris-tools` | Trait `Tool`, registry, 19 tool lokal (filesystem, PowerShell, git, `browser.*` via CDP, `desktop.*` via Windows UI Automation) dengan validasi argumen, allowlist domain/aplikasi, batas ukuran output, timeout. |
+| `iris-orchestrator` | `ConversationService` (create/append/list/search/summary/context), `ContextBuilder` (history/memory limit + budget karakter + `extractive_summary`), `SearchHit`, `ToolService` (idempotency, permission decision, approval, eksekusi, event), event pipeline. |
+| `iris-core` | Facade aplikasi: memegang config, paths, DB, memory, conversations, context, providers, tools, credential store; dipakai UI/MCP/Bridge; `apply_config`, `provider_reports`, simpan/hapus kredensial, pencatatan usage, `select_provider` (routing otomatis), `handoff_conversation`, `delegate_task` (maks depth 2), `summarize_conversation`, `search_conversations`/`search_history`/`search_memory`, `delete_memory_item`, `conversation_links`/`unlink_conversation`. |
+| `iris-mcp` | MCP server stdio berbasis `rmcp` dengan 17 tool dan instruksi server (termasuk pembatasan handoff/delegasi hanya atas permintaan eksplisit). |
 | `iris-platform` | Windows named pipe server/client (`\\.\pipe\<name>`), registry autostart `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`, dan `CredentialStore` (Windows Credential Manager via `keyring`). |
 | `iris-bridge` | Binary CLI: `mcp`, `daemon`/`run`, `autostart enable|disable|status`. |
-| `iris-ui` | Komponen egui: tema gelap, layout sidebar/topbar/chat/tools/settings, modal approval, polling background. |
+| `iris-ui` | Komponen egui: tema gelap, layout sidebar/topbar/chat/tools/memory/search/settings, modal approval, polling background, system tray. |
 | `iris-desktop` | Launcher eframe (`iris-desktop.exe`). |
+| `scripts/package.ps1` + `installer/Iris.wxs` | Build release + WiX MSI per-user ke `%LOCALAPPDATA%\Programs\Iris`, shortcut Start Menu, signing opsional. |
 
 ## Alur Chat
 
 1. UI memanggil `IrisCore::send_message` di task Tokio background (runtime dimiliki `IrisApp`).
-2. Core menyimpan pesan user via `ConversationService::append_message`, membangun context dari riwayat + summary + shared memory, memanggil `ProviderAdapter::send`.
-3. Pesan assistant disimpan dan event `message.appended` (jika relevan) masuk antrean; UI me-refresh daftar percakapan/pesan.
-4. Provider gagal → pesan user tetap tersimpan, error ditampilkan di UI.
+2. Provider kosong/`auto` di-resolve lewat `select_provider` (`IrisCore::route_provider`) hanya ke provider `ready`; provider id yang dikembalikan dicatat pada pesan/usage. Preferensi handoff (`preferred_provider:<conversation_id>`) menang jika provider target `ready`.
+3. Core menyimpan pesan user via `ConversationService::append_message`, membangun context dari riwayat + summary + shared memory, memanggil `ProviderAdapter::send`.
+4. `ContextBuilder` menerapkan `history_limit`, `memory_limit`, `max_chars`, dan `keep_recent_messages`: pesan terlama dibuang sampai budget cocok, lalu ringkasan ekstraktif deterministik (`extractive_summary`) disisipkan ke system prompt sebagai "Earlier context auto-summary".
+5. Pesan assistant disimpan dan event `message.appended` (jika relevan) masuk antrean; UI me-refresh daftar percakapan/pesan.
+6. Provider gagal → pesan user tetap tersimpan, error ditampilkan di UI.
+
+## Orchestration Lanjutan (Phase 6)
+
+- **Routing** (`select_provider(task_hint?, preferred_provider?)`): hanya provider `ready`; `preferred_provider` eksplisit atau preferensi handoff dipilih lebih dulu; hint coding (`kode`, `code`, `rust`, `debug`, `refactor`, `implementasi`, `compile`, `error`) memberi bonus `agent-runtime`; hint tulis/ringkasan (`ringkas`, `tulis`, `summary`, `laporan`, `dokumen`, `analisis`) memberi bonus `usage`; provider default `active_provider` dan `iris-echo` mendapat bonus tie-break. UI menyediakan pilihan provider **Auto (routing cerdas)**.
+- **Handoff** (`handoff_conversation` atau ganti provider di UI saat percakapan berisi pesan): menyimpan setting `preferred_provider:<conversation_id>`, menulis event `conversation.handoff`; handoff berikutnya/auto memakai provider target.
+- **Delegasi** (`delegate_task`): membuat percakapan child dengan `source="agent-delegation"` (title default dari baris pertama task), menautkan parent `external_client="parent"` bila ada, mengirim task via provider terpilih, mengembalikan child conversation + response + provider. Kedalaman dibatasi 2; `depth > 2` ditolak.
+- **Ringkasan**: `summarize_conversation` memakai `extractive_summary` (tanpa panggilan provider; deterministik: kalimat kunci dari pesan yang ada) dan menyimpan `conversations.summary`.
+- **Pencarian global**: `search_conversations` (judul + ringkasan), `search_history` (substring konten pesan + judul percakapan), `search_memory` (key + konten semua scope).
 
 ## Permission & Approval Pipeline
 
@@ -98,7 +111,7 @@ Semua path tool harus lolos `PermissionManager::validate_path`: path relatif di-
 Tabel `bridge_events`:
 
 - Kolom: `id`, `event_type`, `conversation_id`, `payload` JSON, `status` (`pending`/`processing`/`completed`/`failed`), `idempotency_key` unik, `attempts`, `last_error`, `created_at`, `processed_at`.
-- Event yang dibuat antara lain: `conversation.created`, `conversation.linked`, `conversation.summary_updated`, `message.appended`, `memory.updated`, `tool.approval_requested`, `tool.executed`.
+- Event yang dibuat antara lain: `conversation.created`, `conversation.linked`, `conversation.unlinked`, `conversation.summary_updated`, `conversation.handoff`, `message.appended`, `memory.updated`, `tool.approval_requested`, `tool.executed`.
 - Alur konsumsi UI: `claim_pending_events(limit)` → set `processing` → tampilkan notifikasi/refresh → `complete_event` (atau `fail_event`).
 - Recovery: saat start, event `processing` yang tertinggal (crash) dikembalikan ke `pending`.
 - Event dari MCP tetap tersimpan ketika UI tertutup; UI akan mengambilnya saat dibuka. Idempotency key mencegah duplikasi saat retry.
@@ -135,6 +148,29 @@ Skema ada di `migrations/`:
   - `provider_usage` (provider_id, conversation_id, message_id, model, prompt/completion/total token, raw_usage JSON, created_at) + index `(provider_id, created_at DESC)`.
 
 SQLite dibuka dengan WAL dan busy timeout sehingga MCP, Bridge, dan Desktop bisa berbagi file database yang sama.
+
+## Browser & Desktop Automation (Phase 5)
+
+### Browser (`iris-tools/src/browser.rs`)
+
+- Menjalankan Chrome/Edge dengan profil khusus `<data_dir>\browser\profile` dan remote debugging port `browser.cdp_port` (default 9222); executable dideteksi otomatis (Chrome/Edge) atau diatur lewat `browser.executable`.
+- `.iris\managed.json` menyimpan marker `port` + `pid`; Iris hanya attach ke endpoint CDP jika marker cocok dengan port dan proses masih hidup (`winutil::process_alive`), sehingga tidak pernah menempel ke endpoint debug browser pengguna lain.
+- Navigasi dibatasi URL `http`/`https` dan allowlist `browser.allowed_domains` (exact host, `*.domain`, `*`); skema seperti `javascript:`, `file:`, `data:`, `chrome:`, `about:` ditolak.
+- Tool: `browser.navigate` (membuat page bila perlu, menunggu `document.readyState`), `browser.list_pages`, `browser.read_text` (innerText halaman aktif/tertentu), `browser.screenshot` (PNG ke `.iris\artifacts\browser-<ts>.png` atau path workspace). Semua di bawah kategori policy `browser` (default `ask`).
+- Implementasi CDP: HTTP `/json/version`, `/json/list`, `/json/new` + WebSocket `tokio-tungstenite` untuk `Runtime.evaluate` / `Page.captureScreenshot`.
+
+### Desktop (`iris-tools/src/desktop.rs`, cfg Windows)
+
+- Menggunakan `uiautomation` 0.26 (`screenshot` feature) dan helper Win32 `windows` 0.101 (`process_alive`, `process_exe_name`, `process_path` lewat `QueryFullProcessImageNameW`).
+- Window dibatasi allowlist `desktop.allowed_apps` (nama executable, case-insensitive; `*` untuk semua); `desktop.screenshot` desktop penuh hanya diizinkan jika allowlist berisi `*`.
+- Tool: `desktop.list_windows`, `desktop.focus_window`, `desktop.list_controls` (element UIA beserta name/automation id/control type/enabled/offscreen/password, nilai password di-mask), `desktop.invoke_control` (UI InvokePattern), `desktop.type_text` (Keyboard::send_text), `desktop.screenshot` (PNG ke `.iris\artifacts\desktop-<ts>.png`). Semua di bawah kategori `desktop` (default `ask`).
+- Karena UI Automation dan screenshot hanya tersedia di Windows interaktif, modul di-cfg untuk `windows` dan test live ditandai `#[ignore]`.
+
+## System Tray & Packaging
+
+- `iris-ui` membuat tray icon (`tray-icon` 0.28, default-features off) di main thread eframe dengan menu **Tampilkan Iris**, **Percakapan Baru**, **Keluar**; event handler tray memanggil `ctx.request_repaint()`, `poll_tray` memproses `MenuEvent`/`TrayIconEvent` dan mengirim `ViewportCommand` (Visible/Minimized/Focus/Close).
+- `installer/Iris.wxs` (WiX v4+ schema, diuji dengan WiX 5.0.2) membuat MSI per-user `Scope="perUser"` dengan `INSTALLFOLDER = %LOCALAPPDATA%\Programs\Iris`, file `iris-desktop.exe` + `iris-bridge.exe`, shortcut Start Menu, dan `MajorUpgrade`. Data di `%APPDATA%\Iris` tidak disentuh.
+- `scripts/package.ps1` menjalankan release build (opsional `-SkipBuild`), memanggil `wix build`, dan mendukung signing Authenticode binary + MSI via `signtool` (`-Sign -CertificateThumbprint ...` / env `IRIS_SIGN_CERT_THUMBPRINT`).
 
 ## Konkurensi di UI
 

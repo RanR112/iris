@@ -2,16 +2,16 @@
 
 Iris adalah aplikasi desktop Windows **local-first** yang menyatukan percakapan AI dari beberapa provider/client (Claude via MCP, OpenCode, Codex CLI, OpenAI-compatible API, Google Gemini API, dan provider lokal untuk demo) di atas satu *harness* bersama: riwayat percakapan, shared memory, antrean event untuk sinkronisasi eksplisit, serta eksekusi tool lokal dengan permission dan approval.
 
-Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini mencakup **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe) dan **Phase 4 — Provider/Agent Adapters & Credential Management** (Credential Manager, adapter Codex CLI & Gemini API, capability matrix, usage tracking).
+Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini mencakup **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe), **Phase 4 — Provider/Agent Adapters & Credential Management**, **Phase 5 — Browser/Desktop Automation**, dan **Phase 6 — Advanced Orchestration** (context budget + auto-summary, routing provider, handoff, delegasi agent), ditambah system tray dan pipeline installer MSI per-user.
 
 > Prinsip utama: **tidak ada ekstraksi cookie/session token** dari akun web gratis. Integrasi hanya lewat jalur resmi (MCP, CLI/agent runtime, official API) dan sinkronisasi percakapan selalu **eksplisit** oleh pengguna.
 
 ## Fitur MVP
 
-- **Iris Desktop (egui/eframe)** — sidebar percakapan, chat multi-provider, tombol eksplisit `○ Bagikan ke MCP`, panel Tools, Settings, modal approval, status Bridge, notifikasi event MCP.
-- **Iris Core** — facade tunggal untuk UI, MCP, dan Bridge: conversation, message, context builder, memory, provider, tool execution, event queue.
+- **Iris Desktop (egui/eframe)** — sidebar percakapan, chat multi-provider + mode **Auto (routing cerdas)**, tombol eksplisit `○ Bagikan ke MCP`, panel **Tools**, **Memori** (memory manager + tautan percakapan), **Cari** (pencarian global percakapan/pesan/memori), **Pengaturan** (permission, browser/desktop, konteks, provider), modal approval, status Bridge, notifikasi event MCP. System tray menyediakan menu Tampilkan Iris / Percakapan Baru / Keluar.
+- **Iris Core** — facade tunggal untuk UI, MCP, dan Bridge: conversation, message, context builder, memory, provider, tool execution, event queue, routing provider, handoff, delegasi agent, pencarian global.
 - **Iris Bridge** — dua mode:
-  - `iris-bridge mcp`: MCP server stdio (13 tools) untuk Claude Desktop / MCP client lain.
+  - `iris-bridge mcp`: MCP server stdio (17 tools) untuk Claude Desktop / MCP client lain.
   - `iris-bridge daemon`: daemon background Windows named pipe `\\.\pipe\iris_bridge`, tetap hidup walau UI ditutup, plus autostart login via `HKCU\...\Run`.
 - **Penyimpanan lokal SQLite (WAL)** di `%APPDATA%\Iris\iris.db` (atau `IRIS_DATA_DIR`).
 - **Event queue persisten** (`bridge_events`) dengan idempotency key; event dari MCP tersimpan saat UI tertutup dan dikonsumsi saat UI dibuka.
@@ -24,8 +24,17 @@ Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Imp
   - `google-gemini` (Google AI for Developers `generateContent` resmi; API key dari env atau Windows Credential Manager)
 - **Kredensial & status provider** — API key dapat disimpan/dihapus lewat UI ke **Windows Credential Manager** (service `Iris`), tidak pernah ditulis ke `config.toml`/SQLite; Settings menampilkan capability matrix, status auth, dan ringkasan usage per provider.
 - **Usage tracking** — token usage yang dilaporkan API resmi (OpenAI-compatible, Gemini, Codex JSONL) dinormalisasi dan disimpan di tabel `provider_usage` (migrasi `0002`).
-- **Tool lokal**: `fs.read_file`, `fs.list_dir`, `fs.search`, `fs.write_file`, `fs.delete_path`, `terminal.run_powershell`, `git.status`, `git.diff`, `git.commit`.
-- **Shared memory** global & per-conversation, plus pencarian riwayat substring.
+- **Tool lokal (19)**: `fs.read_file`, `fs.list_dir`, `fs.search`, `fs.write_file`, `fs.delete_path`, `terminal.run_powershell`, `git.status`, `git.diff`, `git.commit`, `browser.navigate`, `browser.list_pages`, `browser.read_text`, `browser.screenshot`, `desktop.list_windows`, `desktop.focus_window`, `desktop.list_controls`, `desktop.invoke_control`, `desktop.type_text`, `desktop.screenshot`.
+- **Browser & Desktop Automation (Phase 5)**:
+  - Browser: Chrome/Edge terkelola dengan profil terpisah `<data_dir>\browser\profile` lewat CDP WebSocket; marker `managed.json` mencegah attach ke endpoint debug asing. Hanya URL `http`/`https`; allowlist domain exact / `*.domain` / `*`; screenshot ke `.iris\artifacts\browser-<ts>.png`.
+  - Desktop: Windows UI Automation (`uiautomation` + `windows` 0.101); allowlist executable aplikasi (`desktop.allowed_apps`); kontrol password di-mask; screenshot desktop penuh hanya jika allowlist `*`; screenshot ke `.iris\artifacts\desktop-<ts>.png`. Kategori policy `browser`/`desktop` default `ask` (approval manusia).
+- **Advanced Orchestration (Phase 6)**:
+  - Context budget (`context.max_chars`, `history_limit`, `memory_limit`, `keep_recent_messages`): riwayat lama yang melewati budget dibuang dan diringkas deterministik lewat `extractive_summary` (tanpa kuota provider); `summarize_conversation` menyimpan ringkasan.
+  - Routing provider (`select_provider` / `send_message` dengan provider `auto`): hanya provider `ready`; hint coding memprioritaskan `agent-runtime`; hint tulis/ringkasan memprioritaskan `usage`; preferensi handoff menang; default provider + `iris-echo` sebagai fallback.
+  - Handoff eksplisit (`handoff_conversation` / ganti provider di UI saat percakapan berisi pesan): menyimpan `preferred_provider:<conversation_id>` dan event `conversation.handoff`.
+  - Delegasi (`delegate_task`): membuat percakapan child `agent-delegation`, opsional menautkan ke parent (`external_client="parent"`), mengirim task lewat provider terpilih, kedalaman maksimum 2.
+- **Shared memory** global & per-conversation dengan UI kelola (tambah/update/hapus), tautan percakapan (tambah/hapus), serta pencarian global substring atas percakapan, pesan, dan memori.
+- **Installer MSI per-user** (`installer/Iris.wxs`, `scripts/package.ps1`): install ke `%LOCALAPPDATA%\Programs\Iris`, shortcut Start Menu, upgrade mempertahankan data di `%APPDATA%\Iris`; mendukung Authenticode signing lewat `signtool` bila sertifikat tersedia.
 
 ## Mulai Cepat
 
@@ -54,9 +63,15 @@ cargo run -p iris-desktop
 ```powershell
 cargo build --release -p iris-desktop -p iris-bridge
 # hasil: target\release\iris-desktop.exe dan target\release\iris-bridge.exe
+
+# Opsional: bangun installer MSI (WiX: dotnet tool install --global wix --version 5.0.2)
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
+# hasil: dist\Iris-0.1.0-x64.msi
 ```
 
-Letakkan kedua exe dalam folder yang sama agar fitur autostart UI menemukan `iris-bridge.exe` di sebelah `iris-desktop.exe`.
+Letakkan kedua exe dalam folder yang sama agar fitur autostart UI menemukan `iris-bridge.exe` di sebelah `iris-desktop.exe`. Installer MSI memasang keduanya ke `%LOCALAPPDATA%\Programs\Iris` (per-user, tanpa admin) dan menjaga data pengguna di `%APPDATA%\Iris` saat upgrade. Untuk menandatangani binary dan MSI, sediakan sertifikat Authenticode di certificate store user lalu jalankan `scripts\package.ps1 -Sign -CertificateThumbprint <thumbprint>` (atau env `IRIS_SIGN_CERT_THUMBPRINT`); repo tidak menyimpan sertifikat/private key.
+
+Browser automation membutuhkan Chrome atau Edge terpasang (auto-deteksi, atau isi path executable di Settings). Desktop automation hanya tersedia di sesi Windows interaktif.
 
 ## Provider
 
@@ -102,7 +117,7 @@ Contoh konfigurasi MCP client (mis. `claude_desktop_config.json` di Windows):
 }
 ```
 
-Tools MCP yang tersedia (13):
+Tools MCP yang tersedia (17):
 
 - `get_active_conversation`
 - `create_conversation`
@@ -111,14 +126,18 @@ Tools MCP yang tersedia (13):
 - `get_messages`
 - `append_message`
 - `update_conversation_summary`
+- `summarize_conversation`
 - `search_conversation_history`
 - `get_shared_memory`
 - `update_shared_memory`
 - `list_available_tools`
 - `request_tool_execution`
 - `get_tool_execution_status`
+- `handoff_conversation`
+- `select_provider`
+- `delegate_task`
 
-Alur eksplisit: pengguna menandai percakapan di Desktop dengan tombol **Bagikan ke MCP** (bintang/lingkaran di sidebar). Claude memanggil `get_active_conversation` / `get_conversation_context`, lalu `append_message` dengan `idempotency_key`. Semua panggilan MCP menulis ke SQLite dan event queue; UI mengambil event `pending` dan menyegarkan tampilan. Detail kontrak: [`docs/mcp-integration.md`](docs/mcp-integration.md).
+Alur eksplisit: pengguna menandai percakapan di Desktop dengan tombol **Bagikan ke MCP** (bintang/lingkaran di sidebar). Claude memanggil `get_active_conversation` / `get_conversation_context`, lalu `append_message` dengan `idempotency_key`. Semua panggilan MCP menulis ke SQLite dan event queue; UI mengambil event `pending` dan menyegarkan tampilan. `handoff_conversation`, `delegate_task`, dan `summarize_conversation` hanya boleh dipanggil atas permintaan eksplisit pengguna; instruksi server MCP menegaskan hal ini. Detail kontrak: [`docs/mcp-integration.md`](docs/mcp-integration.md).
 
 ## Iris Bridge Daemon & Autostart
 
@@ -142,8 +161,8 @@ Default permission (`config.toml`):
 | `terminal` | `ask` | `terminal.run_powershell` (timeout, output dibatasi) |
 | `git_read` | `allow` | `git.status`, `git.diff` |
 | `git_write` | `ask` | `git.commit` |
-| `browser` | `ask` | belum ada tool browser (disiapkan untuk tahap berikut) |
-| `desktop` | `ask` | belum ada tool desktop (disiapkan untuk tahap berikut) |
+| `browser` | `ask` | `browser.navigate`, `browser.list_pages`, `browser.read_text`, `browser.screenshot` |
+| `desktop` | `ask` | `desktop.list_windows`, `desktop.focus_window`, `desktop.list_controls`, `desktop.invoke_control`, `desktop.type_text`, `desktop.screenshot` |
 
 - Semua path argumen wajib berada di dalam root workspace yang diizinkan; `..` ditolak, path non-eksis divalidasi lewat ancestor terdekat, symlink/reparse dicegah keluar workspace.
 - Keputusan `allow` dieksekusi langsung; `ask` membuat baris `approvals` + `tool_executions` berstatus `pending_approval` yang harus disetujui manusia di modal Iris Desktop; `deny` dicatat dan event `tool.executed` tetap dikirim.
@@ -184,9 +203,26 @@ gemini_api_key_env = "GEMINI_API_KEY"
 [bridge]
 pipe_name = "iris_bridge"
 autostart = false
+
+[browser]
+executable = ""            # kosong = auto-deteksi Chrome/Edge
+cdp_port = 9222
+allowed_domains = ["*"]    # exact host, *.domain, atau *
+headless = true
+timeout_ms = 15000
+
+[desktop]
+allowed_apps = ["*"]       # executable name, mis. "notepad.exe"; * untuk semua
+timeout_ms = 10000
+
+[context]
+history_limit = 40
+memory_limit = 5
+max_chars = 48000
+keep_recent_messages = 8
 ```
 
-Nilai permission: `"allow"`, `"ask"`, atau `"deny"`. Perubahan di UI diterapkan lewat tombol **Simpan & Terapkan**; data lama di database tetap utuh.
+Nilai permission: `"allow"`, `"ask"`, atau `"deny"`. Perubahan di UI diterapkan lewat tombol **Simpan & Terapkan**; data lama di database tetap utuh. `browser.executable` kosong berarti Iris mencari Chrome/Edge di lokasi standar. Domain/app allowlist di UI diisi satu entri per baris; daftar kosong berarti semua aksi browser/desktop ditolak sampai diisi.
 
 ## Testing
 
@@ -195,13 +231,20 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Unit/integration tests mencakup: config roundtrip, permission path traversal & workspace allowlist, memory, provider echo/registry, normalisasi error HTTP, parsing JSONL Codex, request/response Gemini & OpenAI-compatible via mock HTTP server, credential store (in-memory + Windows Credential Manager roundtrip), usage tracking, filesystem tools & PowerShell timeout, chat roundtrip via `iris-echo`, approval flow tool (ask → approve → execute / deny), idempotency event, apply config.
+Unit/integration tests mencakup: config roundtrip, permission path traversal & workspace allowlist, memory, provider echo/registry, normalisasi error HTTP, parsing JSONL Codex, request/response Gemini & OpenAI-compatible via mock HTTP server, credential store (in-memory + Windows Credential Manager roundtrip), usage tracking, filesystem tools & PowerShell timeout, chat roundtrip via `iris-echo`, approval flow tool (ask → approve → execute / deny), idempotency event, apply config, domain/app allowlist browser/desktop, context budget + auto-summary, routing/handoff/delegasi, search, memory/link CRUD.
+
+Test live opsional yang membutuhkan desktop Windows/Chrome (di-ignore secara default):
+
+```powershell
+cargo test -p iris-tools --lib -- --ignored --nocapture
+# managed_browser_navigates_reads_and_screenshots & desktop_lists_windows_and_captures_screenshot
+```
 
 End-to-end smoke test terhadap binary `iris-bridge.exe`:
 
 ```powershell
 cargo build -p iris-bridge
-python scripts\e2e_mcp.py      # MCP stdio 13 tools, idempotency, approval gate, event queue persisten
+python scripts\e2e_mcp.py      # MCP stdio 17 tools, idempotency, approval gate, handoff/delegasi, event queue persisten
 python scripts\e2e_pipe.py     # named pipe daemon: ping/status/events/unknown
 ```
 
@@ -218,19 +261,19 @@ crates/
   iris-memory         shared memory service
   iris-permissions    policy allow/ask/deny + validasi workspace
   iris-providers      adapter iris-echo, opencode CLI, Codex CLI, openai-compatible HTTP, Gemini API
-  iris-tools          registry + 9 tool lokal
-  iris-orchestrator   conversation, context builder, tool service, event pipeline
-  iris-core           facade tunggal untuk UI/MCP/Bridge
-  iris-mcp            MCP server stdio (rmcp, 13 tools)
+  iris-tools          registry + 19 tool lokal (filesystem/PowerShell/git/browser/desktop)
+  iris-orchestrator   conversation, context builder + budget/summary, tool service, event pipeline
+  iris-core           facade tunggal untuk UI/MCP/Bridge + routing/handoff/delegasi/search
+  iris-mcp            MCP server stdio (rmcp, 17 tools)
   iris-platform       Windows named pipe, autostart registry HKCU, Credential Manager
   iris-bridge         CLI: mcp | daemon | autostart
-  iris-ui             aplikasi egui (tema, app, modal approval, view)
+  iris-ui             aplikasi egui (tema, app, modal approval, view, memory/search, system tray)
   iris-desktop        launcher eframe
 migrations/          0001_init.sql, 0002_provider_usage.sql
-scripts/              e2e_mcp.py, e2e_pipe.py
+scripts/              e2e_mcp.py, e2e_pipe.py, package.ps1
 docs/                 arsitektur, keputusan, MCP, keamanan, provider, checklist MVP
 resources/            placeholder prompt/aset (tahap lanjut)
-installer/            catatan packaging (tahap lanjut)
+installer/            Iris.wxs (MSI per-user), README.md
 ```
 
 ## Status MVP & Keterbatasan
@@ -238,21 +281,23 @@ installer/            catatan packaging (tahap lanjut)
 Sudah berjalan:
 
 - [x] Chat persisten dengan provider lokal; adapter OpenCode, Codex CLI, OpenAI-compatible API, dan Gemini API siap dikonfigurasi.
-- [x] Eksplisit share/unshare conversation + notifikasi event dari MCP.
-- [x] MCP stdio 13 tools, idempotency, persistent event queue, recovery `processing`.
+- [x] Eksplisit share/unshare conversation + notifikasi event dari MCP + link viewer.
+- [x] MCP stdio 17 tools, idempotency, persistent event queue, recovery `processing`.
 - [x] Tool lokal dengan workspace allowlist + approval modal + audit history.
 - [x] Bridge daemon named pipe + status online di UI + autostart HKCU.
 - [x] Isolasi data via `IRIS_DATA_DIR`, test suite, E2E script, docs.
 - [x] **Phase 4**: API key OpenAI-compatible/Gemini di Windows Credential Manager (dikelola dari Settings), adapter resmi Codex CLI & Gemini API, capability matrix/status di UI, normalisasi error provider, usage tracking SQLite (`provider_usage`).
+- [x] **Phase 5**: tool `browser.*` (CDP Chrome/Edge profil terkelola, domain allowlist, screenshot) dan `desktop.*` (Windows UI Automation, app allowlist, screenshot) di bawah permission `ask` + approval.
+- [x] **Phase 6**: context budget + ringkasan otomatis deterministik, routing provider otomatis (`auto`), handoff eksplisit lintas provider, delegasi task agent-to-agent (maks depth 2), UI memory manager/link viewer/pencarian global.
+- [x] System tray (Tampilkan Iris / Percakapan Baru / Keluar).
+- [x] Installer MSI per-user (WiX) + pipeline Authenticode signing opsional (`scripts/package.ps1`).
 
 Belum diimplementasikan (tahap berikut sesuai rancangan):
 
-- [ ] Tool `browser.*` dan `desktop.*` (kategori policy sudah ada; adapter Windows UI Automation/browser resmi belum).
 - [ ] Remote MCP/relay (MMG gateway) agar Claude web bisa menjangkau Iris lokal.
 - [ ] Login akun web resmi end-to-end di dalam Iris (mis. OAuth/device login); saat ini akun resmi memakai CLI yang sudah login (OpenCode/Codex) atau API key di Credential Manager.
-- [ ] UI memory manager, link viewer, dan pencarian global di Desktop.
-- [ ] System tray / background agent orchestrator dan auto-update.
-- [ ] Installer MSI/MSIX dan code signing.
+- [ ] Auto-update dan MSIX packaging.
+- [ ] Enkripsi at-rest untuk SQLite/`config.toml`.
 
 Dokumen lain:
 

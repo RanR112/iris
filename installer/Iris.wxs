@@ -1,0 +1,54 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Iris Universal AI Harness"
+    Manufacturer="Randy"
+    Version="$(var.Version)"
+    UpgradeCode="14DB754A-AF6E-4DA8-A873-5F1C02A7F647"
+    Scope="perUser"
+    Compressed="yes"
+    InstallerVersion="500">
+    <SummaryInformation
+      Description="Iris Universal AI Harness per-user installer"
+      Manufacturer="Randy" />
+    <MajorUpgrade DowngradeErrorMessage="Versi Iris yang lebih baru sudah terpasang." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcutComponent" Guid="0F7570B7-0671-4F8A-9DB8-DFEF314CB1DF">
+        <Shortcut
+          Id="IrisStartMenuShortcut"
+          Name="Iris"
+          Description="Iris - Universal AI Harness"
+          Target="[INSTALLFOLDER]iris-desktop.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveIrisStartMenuFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Iris"
+          Name="start_menu_shortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Iris">
+          <Component Id="IrisDesktopComponent" Guid="AC5837C8-4CF8-4F08-8ACB-845062F6B0B5">
+            <File Id="IrisDesktopExe" Source="$(var.ReleaseDir)\iris-desktop.exe" KeyPath="yes" />
+          </Component>
+          <Component Id="IrisBridgeComponent" Guid="E4122B9B-F3C1-4213-96BF-38B83A242A47">
+            <File Id="IrisBridgeExe" Source="$(var.ReleaseDir)\iris-bridge.exe" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Iris" Level="1">
+      <ComponentRef Id="IrisDesktopComponent" />
+      <ComponentRef Id="IrisBridgeComponent" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+    </Feature>
+  </Package>
+</Wix>

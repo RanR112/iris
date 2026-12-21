@@ -39,6 +39,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+base64 = "0.22"
+futures-util = "0.3"
+tokio-tungstenite = "0.30"
+url = "2"
+uiautomation = { version = "0.26", features = ["screenshot"] }
+tray-icon = { version = "0.28", default-features = false }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [profile.dev]
 opt-level = 0

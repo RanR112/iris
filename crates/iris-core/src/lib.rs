@@ -8,23 +8,27 @@ use anyhow::{Result, bail};
 use iris_common::{
     Approval, BridgeEvent, Conversation, ConversationLink, EventStatus, IrisConfig, IrisPaths,
     MemoryItem, MemoryScope, Message, PermissionAction, ProviderDescriptor, ProviderUsageSummary,
-    Role, ToolExecution, load_config, paths, save_config,
+    Role, ToolExecution, load_config, new_id, now_ms, paths, save_config,
 };
 use iris_database::Database;
 use iris_memory::MemoryService;
 use iris_orchestrator::{
-    ContextBuilder, ConversationContext, ConversationService, NewMessage, SearchHit, ToolService,
+    ContextBuilder, ConversationContext, ConversationService, NewMessage, ToolService,
+    extractive_summary,
 };
 use iris_permissions::PermissionManager;
 use iris_platform::{CredentialStore, WindowsCredentialStore, provider_api_key_entry};
 use iris_providers::{ProviderRegistry, ProviderResponse};
 use iris_tools::{ToolDescriptor, ToolRegistry};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+pub use iris_orchestrator::SearchHit;
 pub use iris_orchestrator::ToolRequestResult;
 
 pub const DEFAULT_CONVERSATION_TITLE: &str = "New chat";
+pub const AUTO_PROVIDER_ID: &str = "auto";
+pub const MAX_DELEGATION_DEPTH: u8 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolInfo {
@@ -52,6 +56,35 @@ pub struct ProviderReport {
     pub env_configured: bool,
     pub credential_stored: bool,
     pub usage: ProviderUsageSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderSelection {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub reason: String,
+    pub candidates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandoffOutcome {
+    pub conversation_id: String,
+    pub from_provider: Option<String>,
+    pub to_provider: String,
+    pub event_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegationOutcome {
+    pub conversation: Conversation,
+    pub parent_conversation_id: Option<String>,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub routing_reason: String,
+    pub assistant_message_id: String,
+    pub response_content: String,
+    #[serde(default)]
+    pub usage: Value,
 }
 
 #[derive(Clone)]
@@ -111,10 +144,18 @@ impl IrisCore {
         let db = Database::open(&paths.db_path)?;
         let memory = MemoryService::new(db.clone());
         let conversations = ConversationService::new(db.clone(), memory.clone());
-        let context_builder = ContextBuilder::new(db.clone(), memory.clone());
+        let context_builder =
+            ContextBuilder::new(db.clone(), memory.clone()).with_context_config(&config.context);
         let permissions = PermissionManager::from_config(&config)
             .map_err(|e| anyhow::anyhow!("permission/workspace setup failed: {e}"))?;
-        let tools = ToolService::new(db.clone(), ToolRegistry::builtin(), permissions);
+        let tools = ToolService::new(
+            db.clone(),
+            ToolRegistry::builtin(),
+            permissions,
+            config.browser.clone(),
+            config.desktop.clone(),
+            paths.data_dir.clone(),
+        );
         let providers = ProviderRegistry::from_config_with_credentials(
             &config.providers,
             Some(credentials.clone()),
@@ -158,7 +199,16 @@ impl IrisCore {
         let permissions = PermissionManager::from_config(&config)
             .map_err(|e| anyhow::anyhow!("permission/workspace setup failed: {e}"))?;
         save_config(&self.paths, &config)?;
-        self.tools = ToolService::new(self.db.clone(), ToolRegistry::builtin(), permissions);
+        self.tools = ToolService::new(
+            self.db.clone(),
+            ToolRegistry::builtin(),
+            permissions,
+            config.browser.clone(),
+            config.desktop.clone(),
+            self.paths.data_dir.clone(),
+        );
+        self.context_builder = ContextBuilder::new(self.db.clone(), self.memory.clone())
+            .with_context_config(&config.context);
         self.providers = ProviderRegistry::from_config_with_credentials(
             &config.providers,
             Some(self.credentials.clone()),
@@ -262,6 +312,50 @@ impl IrisCore {
 
     pub fn search_history(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         self.conversations.search_history(query, limit)
+    }
+
+    pub fn search_conversations(&self, query: &str, limit: usize) -> Result<Vec<Conversation>> {
+        if query.trim().is_empty() {
+            bail!("query must not be empty");
+        }
+        Ok(self.db.search_conversations(query.trim(), limit)?)
+    }
+
+    pub fn search_memory(&self, query: &str, limit: usize) -> Result<Vec<MemoryItem>> {
+        if query.trim().is_empty() {
+            bail!("query must not be empty");
+        }
+        Ok(self.db.search_all_memory(query.trim(), limit)?)
+    }
+
+    pub fn conversation_links(&self, conversation_id: &str) -> Result<Vec<ConversationLink>> {
+        self.db.require_conversation(conversation_id)?;
+        Ok(self.db.list_conversation_links(conversation_id)?)
+    }
+
+    pub fn unlink_conversation(
+        &self,
+        conversation_id: &str,
+        external_client: &str,
+        external_reference: &str,
+    ) -> Result<bool> {
+        self.db.require_conversation(conversation_id)?;
+        Ok(self.db.remove_conversation_link(
+            conversation_id,
+            external_client.trim(),
+            external_reference.trim(),
+        )?)
+    }
+
+    /// Deterministically summarize a conversation and persist it (emits
+    /// `conversation.summary_updated`). Uses no external provider or quota.
+    pub fn summarize_conversation(&self, conversation_id: &str) -> Result<Conversation> {
+        let messages = self.db.list_messages(conversation_id, None)?;
+        if messages.is_empty() {
+            bail!("percakapan belum memiliki pesan untuk diringkas");
+        }
+        let summary = extractive_summary(&messages, 2_000);
+        self.conversations.update_summary(conversation_id, &summary)
     }
 
     // -----------------------------------------------------------------------
@@ -380,8 +474,277 @@ impl IrisCore {
         }
     }
 
+    /// Preferred provider recorded for a conversation via an explicit handoff.
+    pub fn preferred_provider(&self, conversation_id: &str) -> Result<Option<String>> {
+        self.db.require_conversation(conversation_id)?;
+        let key = format!("preferred_provider:{conversation_id}");
+        Ok(self
+            .db
+            .get_setting(&key)?
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()))
+    }
+
+    /// Explicit context handoff: record the target provider for this
+    /// conversation and enqueue a `conversation.handoff` event. Auto routing
+    /// and UI/MCP callers can then continue the same conversation on it.
+    pub fn handoff_conversation(
+        &self,
+        conversation_id: &str,
+        target_provider_id: &str,
+        note: Option<&str>,
+    ) -> Result<HandoffOutcome> {
+        let target = target_provider_id.trim();
+        if target.is_empty() || target == AUTO_PROVIDER_ID {
+            bail!("target provider harus provider konkret, bukan '{target}'");
+        }
+        let descriptor = self
+            .providers
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == target)
+            .ok_or_else(|| anyhow::anyhow!("provider tidak dikenal: {target}"))?;
+        if descriptor.status != "ready" {
+            bail!(
+                "provider target belum siap: {} ({})",
+                descriptor.name,
+                descriptor.status
+            );
+        }
+        self.db.require_conversation(conversation_id)?;
+        let from_provider = match self.preferred_provider(conversation_id)? {
+            Some(existing) => Some(existing),
+            None => self
+                .db
+                .list_messages(conversation_id, Some(100))?
+                .into_iter()
+                .rev()
+                .find_map(|m| m.provider.filter(|p| !p.trim().is_empty())),
+        };
+        self.db
+            .set_setting(&format!("preferred_provider:{conversation_id}"), target)?;
+        let at = now_ms();
+        let payload = json!({
+            "conversation_id": conversation_id,
+            "from_provider": from_provider,
+            "to_provider": target,
+            "note": note,
+            "at": at,
+        });
+        let (event, _) = self.db.enqueue_event(
+            "conversation.handoff",
+            conversation_id,
+            &payload,
+            &format!("conversation.handoff:{}", new_id("evt")),
+        )?;
+        let _ = self.db.touch_conversation(conversation_id, at);
+        Ok(HandoffOutcome {
+            conversation_id: conversation_id.to_string(),
+            from_provider,
+            to_provider: target.to_string(),
+            event_id: event.id,
+        })
+    }
+
+    /// Automatic provider selection based on readiness, task hints, and the
+    /// configured default provider. Deterministic and free of network calls.
+    pub fn select_provider(
+        &self,
+        task_hint: Option<&str>,
+        preferred: Option<&str>,
+    ) -> Result<ProviderSelection> {
+        self.route_provider(task_hint, preferred)
+    }
+
+    fn route_provider(
+        &self,
+        task_hint: Option<&str>,
+        preferred: Option<&str>,
+    ) -> Result<ProviderSelection> {
+        let descriptors = self.providers.descriptors();
+        let ready: Vec<&ProviderDescriptor> =
+            descriptors.iter().filter(|d| d.status == "ready").collect();
+        let candidates: Vec<String> = ready.iter().map(|d| d.id.clone()).collect();
+        if let Some(pref) = preferred
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != AUTO_PROVIDER_ID)
+        {
+            let descriptor = descriptors
+                .iter()
+                .find(|d| d.id == pref)
+                .ok_or_else(|| anyhow::anyhow!("provider tidak dikenal: {pref}"))?;
+            if descriptor.status != "ready" {
+                bail!(
+                    "provider preferensi belum siap: {} ({})",
+                    descriptor.name,
+                    descriptor.status
+                );
+            }
+            return Ok(ProviderSelection {
+                provider_id: descriptor.id.clone(),
+                provider_name: descriptor.name.clone(),
+                reason: "preferred/handoff provider".to_string(),
+                candidates,
+            });
+        }
+        if ready.is_empty() {
+            bail!("tidak ada provider siap; atur API key/CLI terlebih dahulu");
+        }
+        let hint = task_hint.unwrap_or_default().to_lowercase();
+        let coding = [
+            "code",
+            "kode",
+            "coding",
+            "rust",
+            "python",
+            "javascript",
+            "typescript",
+            "bug",
+            "error",
+            "refactor",
+            "implement",
+            "git",
+            "repo",
+            "build",
+            "compile",
+            "test",
+            "debug",
+            "script",
+        ]
+        .iter()
+        .any(|kw| hint.contains(kw));
+        let writing = [
+            "ringkas",
+            "summary",
+            "summarize",
+            "analisis",
+            "analyze",
+            "research",
+            "riset",
+            "docs",
+            "dokumen",
+            "tulis",
+            "translate",
+            "terjemah",
+        ]
+        .iter()
+        .any(|kw| hint.contains(kw));
+        let default_id = self.default_provider();
+        let mut scored: Vec<(i32, &ProviderDescriptor)> = ready
+            .iter()
+            .map(|descriptor| {
+                let has_agent = descriptor.capabilities.iter().any(|c| c == "agent-runtime");
+                let has_usage = descriptor.capabilities.iter().any(|c| c == "usage");
+                let mut score = 0;
+                if coding && has_agent {
+                    score += 5;
+                }
+                if coding && has_usage {
+                    score += 1;
+                }
+                if writing && has_usage {
+                    score += 4;
+                }
+                if descriptor.id == default_id {
+                    score += 2;
+                }
+                if descriptor.id == "iris-echo" {
+                    score += 1;
+                }
+                (score, *descriptor)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        let (_, chosen) = scored
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("tidak ada provider siap"))?;
+        let reason = if coding && chosen.capabilities.iter().any(|c| c == "agent-runtime") {
+            "tugas coding diprioritaskan ke agent-runtime yang siap"
+        } else if writing && chosen.capabilities.iter().any(|c| c == "usage") {
+            "tugas ringkasan/analisis diprioritaskan ke provider dengan usage"
+        } else if chosen.id == default_id {
+            "provider default siap"
+        } else {
+            "provider siap dengan skor routing tertinggi"
+        };
+        Ok(ProviderSelection {
+            provider_id: chosen.id.clone(),
+            provider_name: chosen.name.clone(),
+            reason: reason.to_string(),
+            candidates: scored.iter().map(|(_, d)| d.id.clone()).collect(),
+        })
+    }
+
+    /// Create a child conversation and run a delegated task on a selected
+    /// provider. The parent-child relationship is stored as a conversation
+    /// link (`external_client = "parent"`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn delegate_task(
+        &self,
+        parent_conversation_id: Option<&str>,
+        title: &str,
+        task: &str,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+        depth: u8,
+    ) -> Result<DelegationOutcome> {
+        if depth > MAX_DELEGATION_DEPTH {
+            bail!("kedalaman delegasi melebihi batas {MAX_DELEGATION_DEPTH}");
+        }
+        let task = task.trim();
+        if task.is_empty() {
+            bail!("task tidak boleh kosong");
+        }
+        let parent = parent_conversation_id
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        if let Some(parent_id) = parent {
+            self.db.require_conversation(parent_id)?;
+        }
+        let title = title.trim();
+        let title = if title.is_empty() {
+            task.lines()
+                .next()
+                .unwrap_or("Delegated task")
+                .chars()
+                .take(48)
+                .collect::<String>()
+        } else {
+            title.chars().take(96).collect()
+        };
+        let preferred = provider_id
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != AUTO_PROVIDER_ID);
+        let selection = self.route_provider(Some(task), preferred)?;
+
+        let conversation = self.create_conversation(&title, "agent-delegation")?;
+        if let Some(parent_id) = parent {
+            let _ = self.link_conversation(&conversation.id, "parent", parent_id)?;
+        }
+        let outcome = self
+            .send_message(
+                &conversation.id,
+                &selection.provider_id,
+                task,
+                model.map(str::to_string),
+            )
+            .await?;
+        let conversation = self.get_conversation(&conversation.id)?;
+        Ok(DelegationOutcome {
+            conversation,
+            parent_conversation_id: parent.map(str::to_string),
+            provider_id: selection.provider_id,
+            provider_name: selection.provider_name,
+            routing_reason: selection.reason,
+            assistant_message_id: outcome.assistant_message.id,
+            response_content: outcome.response.content,
+            usage: outcome.response.usage.clone().unwrap_or_else(|| json!({})),
+        })
+    }
+
     /// Send a user message and get a normalized assistant response. Context is
-    /// assembled explicitly from history, summary, and relevant memory.
+    /// assembled explicitly from history, summary, and relevant memory. Pass
+    /// provider id `"auto"` to use readiness + task-aware routing.
     pub async fn send_message(
         &self,
         conversation_id: &str,
@@ -389,17 +752,25 @@ impl IrisCore {
         content: &str,
         model: Option<String>,
     ) -> Result<SendMessageOutcome> {
+        let resolved_provider_id =
+            if provider_id.trim().is_empty() || provider_id.trim() == AUTO_PROVIDER_ID {
+                let preferred = self.preferred_provider(conversation_id)?;
+                self.route_provider(Some(content), preferred.as_deref())?
+                    .provider_id
+            } else {
+                provider_id.trim().to_string()
+            };
         let provider = self
             .providers
-            .get(provider_id)
-            .ok_or_else(|| anyhow::anyhow!("provider tidak dikenal: {provider_id}"))?;
+            .get(&resolved_provider_id)
+            .ok_or_else(|| anyhow::anyhow!("provider tidak dikenal: {resolved_provider_id}"))?;
         let conversation = self.conversations.get_conversation(conversation_id)?;
 
         let (user_message, _) = self.conversations.append_message(NewMessage {
             conversation_id,
             role: Role::User,
             content,
-            provider: Some(provider_id),
+            provider: Some(&resolved_provider_id),
             account_id: None,
             source: "harness",
             idempotency_key: None,
@@ -426,7 +797,7 @@ impl IrisCore {
             conversation_id,
             role: Role::Assistant,
             content: &response.content,
-            provider: Some(provider_id),
+            provider: Some(&resolved_provider_id),
             account_id: None,
             source: "provider",
             idempotency_key: None,
@@ -437,7 +808,7 @@ impl IrisCore {
             let completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64);
             let total_tokens = usage.get("total_tokens").and_then(Value::as_i64);
             let _ = self.db.insert_provider_usage(
-                provider_id,
+                &resolved_provider_id,
                 Some(conversation_id),
                 Some(&assistant_message.id),
                 response.model.as_deref(),
@@ -482,6 +853,20 @@ impl IrisCore {
     ) -> Result<MemoryItem> {
         self.conversations
             .update_memory(scope, conversation_id, key, content, metadata)
+    }
+
+    pub fn delete_memory_item(&self, id: &str) -> Result<bool> {
+        let deleted = self.db.delete_memory(id)?;
+        if deleted {
+            let payload = json!({ "id": id });
+            let _ = self.db.enqueue_event(
+                "memory.deleted",
+                "",
+                &payload,
+                &format!("memory.deleted:{}", new_id("evt")),
+            )?;
+        }
+        Ok(deleted)
     }
 
     // -----------------------------------------------------------------------
@@ -848,5 +1233,181 @@ mod tests {
             .find(|t| t.descriptor.name == "fs.write_file")
             .unwrap();
         assert_eq!(write.decision, "allowed");
+    }
+
+    #[tokio::test]
+    async fn context_budget_auto_summarizes_and_registry_exposes_phase5_tools() {
+        let paths = temp_paths();
+        let mut config = iris_common::default_config(&paths);
+        config.context.max_chars = 1_000;
+        config.context.history_limit = 30;
+        config.context.keep_recent_messages = 2;
+        config.context.memory_limit = 0;
+        let paths = paths.clone();
+        config.providers.openai_api_key_env =
+            format!("IRIS_TEST_UNSET_OPENAI_{}", iris_common::new_id("e"));
+        config.providers.gemini_api_key_env =
+            format!("IRIS_TEST_UNSET_GEMINI_{}", iris_common::new_id("e"));
+        let core = IrisCore::open_with_config_and_credentials(
+            paths,
+            config,
+            Arc::new(InMemoryCredentialStore::default()),
+        )
+        .unwrap();
+        let conv = core.create_conversation("Budget", "harness").unwrap();
+        for i in 0..6 {
+            core.send_message(
+                &conv.id,
+                "iris-echo",
+                &format!("pesan-{i} {}", "x".repeat(220)),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let request = core.context_builder.build_request(&conv.id, None).unwrap();
+        assert!(request.messages.len() < 12, "history was not trimmed");
+        assert!(request.messages.len() >= 2);
+        let prompt = request.system_prompt.clone().unwrap_or_default();
+        assert!(prompt.contains("Earlier context auto-summary"));
+        assert!(prompt.contains("pesan-0"));
+        assert!(request.messages.iter().any(|m| m.role == "assistant"));
+
+        let tools = core.list_tools();
+        for name in [
+            "browser.navigate",
+            "browser.list_pages",
+            "browser.read_text",
+            "browser.screenshot",
+            "desktop.list_windows",
+            "desktop.focus_window",
+            "desktop.list_controls",
+            "desktop.invoke_control",
+            "desktop.type_text",
+            "desktop.screenshot",
+        ] {
+            let tool = tools
+                .iter()
+                .find(|t| t.descriptor.name == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            assert_eq!(
+                tool.decision, "needs_approval",
+                "default decision for {name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[tokio::test]
+    async fn summarize_memory_search_links_and_delegation() {
+        let core = open_core();
+        let conv = core.create_conversation("Topik Alpha", "harness").unwrap();
+        core.send_message(&conv.id, "iris-echo", "pesan unik pertama", None)
+            .await
+            .unwrap();
+        let summary = core.summarize_conversation(&conv.id).unwrap();
+        let summary_text = summary.summary.unwrap_or_default();
+        assert!(summary_text.contains("Ringkasan"));
+        assert!(summary_text.contains("pesan unik pertama"));
+        assert!(
+            core.search_conversations("Alpha", 10)
+                .unwrap()
+                .iter()
+                .any(|c| c.id == conv.id)
+        );
+        assert!(!core.search_history("pesan unik", 10).unwrap().is_empty());
+
+        let item = core
+            .update_memory(
+                MemoryScope::Global,
+                None,
+                "pref-kopi",
+                "Randy suka kopi tubruk",
+                &json!({}),
+            )
+            .unwrap();
+        assert!(
+            core.search_memory("tubruk", 10)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == item.id)
+        );
+        assert!(core.delete_memory_item(&item.id).unwrap());
+        assert!(core.search_memory("tubruk", 10).unwrap().is_empty());
+
+        let (_link, created) = core
+            .link_conversation(&conv.id, "claude", "ref-123")
+            .unwrap();
+        assert!(created);
+        assert!(
+            core.conversation_links(&conv.id)
+                .unwrap()
+                .iter()
+                .any(|l| l.external_reference == "ref-123")
+        );
+        assert!(
+            core.unlink_conversation(&conv.id, "claude", "ref-123")
+                .unwrap()
+        );
+        assert!(core.conversation_links(&conv.id).unwrap().is_empty());
+
+        let delegated = core
+            .delegate_task(Some(&conv.id), "", "halo delegasi", None, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(delegated.provider_id, "iris-echo");
+        assert_eq!(delegated.conversation.source, "agent-delegation");
+        assert!(delegated.response_content.contains("halo delegasi"));
+        assert!(
+            core.conversation_links(&delegated.conversation.id)
+                .unwrap()
+                .iter()
+                .any(|l| l.external_client == "parent" && l.external_reference == conv.id)
+        );
+        assert!(
+            core.delegate_task(None, "", "halo", None, None, 3)
+                .await
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[tokio::test]
+    async fn handoff_and_deterministic_routing() {
+        let store = Arc::new(InMemoryCredentialStore::default());
+        let core = open_core_with_store(store);
+        core.store_provider_credential("openai-compatible", "sk-local-test")
+            .unwrap();
+        let neutral = core.select_provider(Some("halo apa kabar"), None).unwrap();
+        assert_eq!(neutral.provider_id, "iris-echo");
+        let writing = core
+            .select_provider(Some("tolong ringkas laporan ini"), None)
+            .unwrap();
+        assert_eq!(writing.provider_id, "openai-compatible");
+        assert!(writing.reason.contains("ringkasan"));
+
+        let conv = core.create_conversation("Handoff", "harness").unwrap();
+        core.send_message(&conv.id, "iris-echo", "awal", None)
+            .await
+            .unwrap();
+        let outcome = core
+            .handoff_conversation(&conv.id, "openai-compatible", Some("test handoff"))
+            .unwrap();
+        assert_eq!(outcome.from_provider.as_deref(), Some("iris-echo"));
+        assert_eq!(outcome.to_provider, "openai-compatible");
+        assert_eq!(
+            core.preferred_provider(&conv.id).unwrap().as_deref(),
+            Some("openai-compatible")
+        );
+        let events = core.claim_events(50).unwrap();
+        assert!(
+            events.iter().any(|e| {
+                e.event_type == "conversation.handoff" && e.conversation_id == conv.id
+            })
+        );
+        for event in events {
+            let _ = core.complete_event(&event.id);
+        }
+        let _ = std::fs::remove_dir_all(core.data_dir());
     }
 }

@@ -8,7 +8,7 @@ Keputusan di bawah ini mengikuti `Rancangan Awal.md` dan disesuaikan dengan kond
 
 **Alasan:** Satu bahasa untuk seluruh stack, binary native kecil, tidak butuh runtime web, kontrol penuh atas render dan threading. Operasi async (provider HTTP, tool, pipe) memakai Tokio runtime yang dimiliki aplikasi UI, sementara render tetap di main thread.
 
-**Konsekuensi:** Widget UI ditulis manual; belum ada system tray/notifikasi native (tahap berikut).
+**Konsekuensi:** Widget UI ditulis manual; system tray native ditambahkan lewat `tray-icon` (menu Tampilkan Iris / Percakapan Baru / Keluar), belum ada auto-update/notifikasi native lanjutan.
 
 ## ADR-002 — Satu SQLite lokal (WAL) sebagai source of truth
 
@@ -89,3 +89,27 @@ Keputusan di bawah ini mengikuti `Rancangan Awal.md` dan disesuaikan dengan kond
 **Alasan:** Memberi visibilitas biaya/kuota tanpa memanggil API tambahan, serta menyatukan penanganan error lintas provider.
 
 **Konsekuensi:** Usage hanya tersedia untuk provider yang melaporkannya (OpenAI-compatible, Gemini, Codex JSONL); echo dan OpenCode CLI tidak menghasilkan baris usage. Data usage adalah metadata lokal dan belum dienkripsi at-rest.
+
+## ADR-012 — Browser & Desktop Automation lewat API resmi dengan allowlist
+
+**Keputusan:** Browser automation memakai Chrome/Edge terkelola via CDP WebSocket pada profil terpisah `<data_dir>\browser\profile` + marker `managed.json`; domain dibatasi `browser.allowed_domains`; hanya `http`/`https`. Desktop automation memakai crate `uiautomation` + `windows` 0.101 (UI Automation + Win32 process query) dengan allowlist `desktop.allowed_apps`; password di-mask; screenshot desktop penuh butuh `*`. Semua tool berada di bawah `PermissionManager` kategori `browser`/`desktop` default `ask`.
+
+**Alasan:** Memenuhi Phase 5 tanpa cookie scraping atau menempel ke sesi debug browser pribadi pengguna; setiap aksi otomatis dari MCP/UI melewati approval manusia yang sama. Profil terpisah mencegah akses ke login pribadi pengguna.
+
+**Konsekuensi:** Browser butuh Chrome/Edge terpasang; desktop butuh sesi Windows interaktif. Live tests ditandai `#[ignore]`; allowlist default `*` sebaiknya dipersempit pengguna.
+
+## ADR-013 — Orchestration: budget konteks, routing, handoff, delegasi
+
+**Keputusan:** `ContextBuilder` menerapkan `context.max_chars`, `history_limit`, `memory_limit`, `keep_recent_messages`; pesan lama yang dibuang diringkas deterministik dengan `extractive_summary` (tanpa panggilan provider/kuota) dan disisipkan ke system prompt. `IrisCore::select_provider` melakukan routing deterministik hanya ke provider `ready` (preferensi handoff menang; hint coding → `agent-runtime`; hint tulis/analisis → `usage`; default/echo tie-break). Handoff eksplisit menyimpan `preferred_provider:<conversation_id>` + event `conversation.handoff`. `delegate_task` membuat child conversation `agent-delegation`, menautkan parent, mengirim task via provider terpilih, maks depth 2. UI menyediakan mode `auto`, handoff saat ganti provider pada percakapan berisi pesan, memory manager/link viewer, dan pencarian global.
+
+**Alasan:** Menyelesaikan Phase 6 secara transparan dan dapat diuji tanpa heuristik model tersembunyi; anggaran token/karakter tidak bergantung pada tokenizer provider tertentu sehingga cocok lintas provider dan offline.
+
+**Konsekuensi:** Auto-summary bersifat ekstraktif, bukan ringkasan semantik LLM; pengguna tetap dapat meminta `summarize_conversation` atau menulis ringkasan manual. Routing berbasis kata kunci deterministik sehingga preferensi eksplisit/handoff lebih diutamakan. Delegasi belum memiliki orkestrasi paralel multi-level di luar batas depth 2.
+
+## ADR-014 — Tray dan installer MSI per-user
+
+**Keputusan:** `iris-ui` menambahkan tray icon via `tray-icon` 0.28 (default features off) di main thread; `installer/Iris.wxs` (skema WiX v4, diuji dengan WiX 5.0.2) memasang kedua exe ke `%LOCALAPPDATA%\Programs\Iris` dengan `Scope="perUser"`, shortcut Start Menu, dan `MajorUpgrade`. `scripts/package.ps1` membangun MSI dan mendukung Authenticode signing lewat `signtool` bila thumbprint sertifikat diberikan; tidak ada secret yang disimpan di repo.
+
+**Alasan:** Distribusi user-level tanpa admin, mempertahankan data di `%APPDATA%\Iris` saat upgrade/uninstall. WiX 5 dipilih karena WiX 7 meminta persetujuan lisensi/OSMF tambahan di CI.
+
+**Konsekuensi:** MSIX, auto-update, dan penandatanganan dengan sertifikat penerbit nyata belum termasuk; pengguna perlu mengaktifkan autostart bridge secara terpisah.

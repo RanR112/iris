@@ -1,12 +1,16 @@
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, ScrollArea, Stroke};
 use iris_common::{
-    Approval, Conversation, IrisConfig, Message, PermissionAction, ProviderDescriptor, Role,
-    ToolExecution,
+    Approval, Conversation, ConversationLink, IrisConfig, MemoryItem, MemoryScope, Message,
+    PermissionAction, ProviderDescriptor, Role, ToolExecution,
 };
-use iris_core::{IrisCore, ProviderReport, SendMessageOutcome, ToolInfo, ToolRequestResult};
+use iris_core::{
+    IrisCore, ProviderReport, SearchHit, SendMessageOutcome, ToolInfo, ToolRequestResult,
+};
+use tray_icon::TrayIcon;
 
 use crate::theme;
 
@@ -14,6 +18,8 @@ use crate::theme;
 enum View {
     Chat,
     Tools,
+    Memory,
+    Search,
     Settings,
 }
 
@@ -22,6 +28,8 @@ impl View {
         match self {
             Self::Chat => "Chat",
             Self::Tools => "Tools",
+            Self::Memory => "Memori",
+            Self::Search => "Cari",
             Self::Settings => "Pengaturan",
         }
     }
@@ -58,7 +66,26 @@ pub struct IrisApp {
 
     settings: IrisConfig,
     roots_text: String,
+    browser_domains_text: String,
+    desktop_apps_text: String,
     autostart: bool,
+
+    memory_global: Vec<MemoryItem>,
+    memory_conversation: Vec<MemoryItem>,
+    conversation_links: Vec<ConversationLink>,
+    memory_key: String,
+    memory_content: String,
+    memory_conversation_scope: bool,
+    link_client: String,
+    link_reference: String,
+
+    search_query: String,
+    search_conversations: Vec<Conversation>,
+    search_messages: Vec<SearchHit>,
+    search_memory: Vec<MemoryItem>,
+
+    preferred_provider: Option<String>,
+    _tray: Option<TrayIcon>,
 
     bridge_online: bool,
     bridge_detail: String,
@@ -80,6 +107,8 @@ impl IrisApp {
             .expect("failed to create tokio runtime for Iris UI");
         let settings = core.config().clone();
         let roots_text = settings.workspace.roots.join("\n");
+        let browser_domains_text = settings.browser.allowed_domains.join("\n");
+        let desktop_apps_text = settings.desktop.allowed_apps.join("\n");
         let selected_provider = core.default_provider();
         let autostart = std::process::Command::new("reg")
             .args([
@@ -118,7 +147,23 @@ impl IrisApp {
             notice: None,
             settings,
             roots_text,
+            browser_domains_text,
+            desktop_apps_text,
             autostart,
+            memory_global: Vec::new(),
+            memory_conversation: Vec::new(),
+            conversation_links: Vec::new(),
+            memory_key: String::new(),
+            memory_content: String::new(),
+            memory_conversation_scope: false,
+            link_client: String::new(),
+            link_reference: String::new(),
+            search_query: String::new(),
+            search_conversations: Vec::new(),
+            search_messages: Vec::new(),
+            search_memory: Vec::new(),
+            preferred_provider: None,
+            _tray: build_tray_icon(ctx),
             bridge_online: false,
             bridge_detail: "Belum dicek".to_string(),
             bridge_rx: None,
@@ -178,17 +223,13 @@ impl IrisApp {
                 self.providers = self.core.provider_descriptors();
             }
         }
-        if !self
-            .providers
-            .iter()
-            .any(|p| p.id == self.selected_provider)
-        {
-            self.selected_provider = self
+        if self.selected_provider != "auto"
+            && !self
                 .providers
                 .iter()
-                .find(|p| p.status == "ready")
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
+                .any(|p| p.id == self.selected_provider)
+        {
+            self.selected_provider = self.default_ui_provider();
         }
         self.approvals = self.core.pending_approvals().unwrap_or_default();
         self.tools = self.core.list_tools();
@@ -196,6 +237,30 @@ impl IrisApp {
             .core
             .list_tool_executions(self.active_id.as_deref(), 50)
             .unwrap_or_default();
+        self.memory_global = self
+            .core
+            .get_memory(MemoryScope::Global, None, None)
+            .unwrap_or_default();
+        self.preferred_provider = None;
+        if let Some(id) = self.active_id.as_deref() {
+            self.memory_conversation = self
+                .core
+                .get_memory(MemoryScope::Conversation, Some(id), None)
+                .unwrap_or_default();
+            self.conversation_links = self.core.conversation_links(id).unwrap_or_default();
+            self.preferred_provider = self.core.preferred_provider(id).ok().flatten();
+        } else {
+            self.memory_conversation.clear();
+            self.conversation_links.clear();
+        }
+    }
+
+    fn default_ui_provider(&self) -> String {
+        self.providers
+            .iter()
+            .find(|p| p.status == "ready")
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| self.core.default_provider())
     }
 
     fn new_chat(&mut self) {
@@ -335,10 +400,26 @@ impl IrisApp {
             return;
         }
         config.workspace.roots = roots;
+        config.browser.allowed_domains = self
+            .browser_domains_text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+        config.desktop.allowed_apps = self
+            .desktop_apps_text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
         match self.core.apply_config(config) {
             Ok(()) => {
                 self.settings = self.core.config().clone();
                 self.roots_text = self.settings.workspace.roots.join("\n");
+                self.browser_domains_text = self.settings.browser.allowed_domains.join("\n");
+                self.desktop_apps_text = self.settings.desktop.allowed_apps.join("\n");
                 self.set_notice("Konfigurasi disimpan dan diterapkan.");
                 self.refresh();
             }
@@ -581,8 +662,14 @@ impl IrisApp {
         }
         ui.add_space(6.0);
         let mut chosen_view = None;
-        ui.horizontal(|ui| {
-            for view in [View::Chat, View::Tools, View::Settings] {
+        ui.horizontal_wrapped(|ui| {
+            for view in [
+                View::Chat,
+                View::Tools,
+                View::Memory,
+                View::Search,
+                View::Settings,
+            ] {
                 if ui
                     .selectable_label(self.view == view, view.label())
                     .clicked()
@@ -769,15 +856,22 @@ impl IrisApp {
                     }
                     ui.add_space(6.0);
                     egui::ComboBox::from_id_salt("provider_select")
-                        .selected_text(
+                        .selected_text(if selected_provider == "auto" {
+                            "Auto (routing cerdas)".to_string()
+                        } else {
                             providers
                                 .iter()
                                 .find(|p| p.id == selected_provider)
                                 .map(|p| p.name.clone())
-                                .unwrap_or_else(|| selected_provider.clone()),
-                        )
+                                .unwrap_or_else(|| selected_provider.clone())
+                        })
                         .width(190.0)
                         .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut new_provider,
+                                "auto".to_string(),
+                                "Auto (routing cerdas)".to_string(),
+                            );
                             for p in &providers {
                                 ui.selectable_value(
                                     &mut new_provider,
@@ -792,6 +886,8 @@ impl IrisApp {
                 ui.vertical(|ui| {
                     let heading = match self.view {
                         View::Tools => "Tools & Aktivitas",
+                        View::Memory => "Memori & Tautan",
+                        View::Search => "Pencarian Global",
                         View::Settings => "Pengaturan",
                         View::Chat => "Chat",
                     };
@@ -806,7 +902,33 @@ impl IrisApp {
         });
 
         if new_provider != self.selected_provider {
-            self.selected_provider = new_provider;
+            let previous = self.selected_provider.clone();
+            self.selected_provider = new_provider.clone();
+            if previous != "auto"
+                && new_provider != "auto"
+                && !self.messages.is_empty()
+                && let Some(id) = self.active_id.clone()
+            {
+                let ready = self
+                    .providers
+                    .iter()
+                    .any(|p| p.id == new_provider && p.status == "ready");
+                if ready {
+                    match self.core.handoff_conversation(
+                        &id,
+                        &new_provider,
+                        Some("Provider dipilih lewat Iris Desktop"),
+                    ) {
+                        Ok(outcome) => self.set_notice(format!(
+                            "Handoff {} → {} tercatat (event {}).",
+                            outcome.from_provider.as_deref().unwrap_or("?"),
+                            outcome.to_provider,
+                            outcome.event_id
+                        )),
+                        Err(e) => self.set_error(e),
+                    }
+                }
+            }
         }
         if toggle_share && let Some(id) = self.active_id.clone() {
             self.toggle_share(&id);
@@ -1131,9 +1253,457 @@ impl IrisApp {
         }
     }
 
+    fn memory_view(&mut self, ui: &mut egui::Ui) {
+        let global = self.memory_global.clone();
+        let conversation = self.memory_conversation.clone();
+        let links = self.conversation_links.clone();
+        let active_title = self
+            .active_id
+            .as_deref()
+            .and_then(|id| self.conversations.iter().find(|c| c.id == id))
+            .map(|c| c.title.clone());
+        let has_active = active_title.is_some();
+        let mut save_memory = false;
+        let mut delete_memory: Option<String> = None;
+        let mut add_link = false;
+        let mut remove_link: Option<(String, String)> = None;
+
+        ScrollArea::vertical()
+            .id_salt("memory_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Kelola memori global, memori percakapan, dan tautan percakapan secara eksplisit.")
+                        .color(theme::MUTED),
+                );
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(format!("Memori Global ({})", global.len())).strong());
+                        if global.is_empty() {
+                            ui.label(RichText::new("Belum ada memori global.").small().color(theme::MUTED));
+                        }
+                        for item in &global {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&item.key).strong().color(theme::TEXT));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("Hapus").clicked() {
+                                        delete_memory = Some(item.id.clone());
+                                    }
+                                });
+                            });
+                            ui.label(RichText::new(truncate_chars(&item.content, 400)).small().color(theme::MUTED));
+                            ui.separator();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let title = active_title
+                            .as_deref()
+                            .map(|t| format!("Memori Percakapan · {} ({})", truncate_chars(t, 36), conversation.len()))
+                            .unwrap_or_else(|| "Memori Percakapan".to_string());
+                        ui.label(RichText::new(title).strong());
+                        if !has_active {
+                            ui.label(RichText::new("Pilih percakapan aktif terlebih dahulu.").small().color(theme::MUTED));
+                        } else if conversation.is_empty() {
+                            ui.label(RichText::new("Belum ada memori percakapan.").small().color(theme::MUTED));
+                        }
+                        for item in &conversation {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&item.key).strong().color(theme::TEXT));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("Hapus").clicked() {
+                                        delete_memory = Some(item.id.clone());
+                                    }
+                                });
+                            });
+                            ui.label(RichText::new(truncate_chars(&item.content, 400)).small().color(theme::MUTED));
+                            ui.separator();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Tambah / Perbarui Memori").strong());
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut self.memory_conversation_scope, false, "Global");
+                            ui.selectable_value(
+                                &mut self.memory_conversation_scope,
+                                true,
+                                "Percakapan aktif",
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Key");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.memory_key)
+                                    .desired_width(260.0)
+                                    .hint_text("mis. preferensi-bahasa"),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.memory_content)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Isi memori yang relevan untuk konteks..."),
+                        );
+                        ui.add_space(6.0);
+                        let can_save = !self.memory_key.trim().is_empty()
+                            && !self.memory_content.trim().is_empty()
+                            && (!self.memory_conversation_scope || has_active);
+                        if ui
+                            .add_enabled(
+                                can_save,
+                                egui::Button::new(RichText::new("Simpan Memori").strong())
+                                    .fill(theme::ACCENT)
+                                    .stroke(Stroke::NONE),
+                            )
+                            .clicked()
+                        {
+                            save_memory = true;
+                        }
+                    });
+
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(format!("Tautan Percakapan ({})", links.len())).strong());
+                        ui.label(
+                            RichText::new("Tautan menghubungkan percakapan Iris dengan chat/sesi eksternal (mis. Claude) untuk sinkronisasi eksplisit.")
+                                .small()
+                                .color(theme::MUTED),
+                        );
+                        if links.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Belum ada tautan untuk percakapan aktif.").small().color(theme::MUTED));
+                        }
+                        for link in &links {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        link.external_client, link.external_reference
+                                    ))
+                                    .monospace()
+                                    .color(theme::TEXT),
+                                );
+                                if ui.small_button("Hapus").clicked() {
+                                    remove_link = Some((
+                                        link.external_client.clone(),
+                                        link.external_reference.clone(),
+                                    ));
+                                }
+                            });
+                        }
+                        ui.separator();
+                        ui.add_enabled_ui(has_active, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Client");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.link_client)
+                                        .desired_width(140.0)
+                                        .hint_text("claude"),
+                                );
+                                ui.label("Reference");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.link_reference)
+                                        .desired_width(220.0)
+                                        .hint_text("chat/session id"),
+                                );
+                                let can_link = !self.link_client.trim().is_empty()
+                                    && !self.link_reference.trim().is_empty();
+                                if ui.add_enabled(can_link, egui::Button::new("Tautkan")).clicked() {
+                                    add_link = true;
+                                }
+                            });
+                        });
+                    });
+
+                ui.add_space(10.0);
+                if let Some((client, reference)) = &remove_link
+                    && let Some(id) = self.active_id.clone()
+                {
+                    match self.core.unlink_conversation(&id, client, reference) {
+                        Ok(true) => {
+                            self.set_notice("Tautan percakapan dihapus.");
+                            self.refresh();
+                        }
+                        Ok(false) => self.set_notice("Tautan tidak ditemukan."),
+                        Err(e) => self.set_error(e),
+                    }
+                }
+                if add_link
+                    && let Some(id) = self.active_id.clone()
+                {
+                    match self.core.link_conversation(
+                        &id,
+                        self.link_client.trim(),
+                        self.link_reference.trim(),
+                    ) {
+                        Ok((_, true)) => {
+                        self.link_reference.clear();
+                        self.set_notice("Tautan percakapan ditambahkan.");
+                        self.refresh();
+                        }
+                        Ok((_, false)) => self.set_notice("Tautan sudah ada."),
+                        Err(e) => self.set_error(e),
+                    }
+                }
+                if let Some(id) = delete_memory {
+                    match self.core.delete_memory_item(&id) {
+                        Ok(true) => {
+                            self.set_notice("Memori dihapus.");
+                            self.refresh();
+                        }
+                        Ok(false) => self.set_notice("Memori tidak ditemukan."),
+                        Err(e) => self.set_error(e),
+                    }
+                }
+                if save_memory {
+                    let scope = if self.memory_conversation_scope {
+                        MemoryScope::Conversation
+                    } else {
+                        MemoryScope::Global
+                    };
+                    let conversation_id = if scope == MemoryScope::Conversation {
+                        self.active_id.clone()
+                    } else {
+                        None
+                    };
+                    match self.core.update_memory(
+                        scope,
+                        conversation_id.as_deref(),
+                        self.memory_key.trim(),
+                        self.memory_content.trim(),
+                        &serde_json::json!({}),
+                    ) {
+                        Ok(_) => {
+                            self.memory_key.clear();
+                            self.memory_content.clear();
+                            self.set_notice("Memori disimpan.");
+                            self.refresh();
+                        }
+                        Err(e) => self.set_error(e),
+                    }
+                }
+                ui.add_space(12.0);
+            });
+    }
+
+    fn run_search(&mut self) {
+        let query = self.search_query.trim().to_string();
+        if query.is_empty() {
+            self.search_conversations.clear();
+            self.search_messages.clear();
+            self.search_memory.clear();
+            return;
+        }
+        match self.core.search_conversations(&query, 20) {
+            Ok(list) => self.search_conversations = list,
+            Err(e) => {
+                self.set_error(e);
+                self.search_conversations.clear();
+            }
+        }
+        match self.core.search_history(&query, 40) {
+            Ok(list) => self.search_messages = list,
+            Err(e) => {
+                self.set_error(e);
+                self.search_messages.clear();
+            }
+        }
+        match self.core.search_memory(&query, 20) {
+            Ok(list) => self.search_memory = list,
+            Err(e) => {
+                self.set_error(e);
+                self.search_memory.clear();
+            }
+        }
+    }
+
+    fn search_view(&mut self, ui: &mut egui::Ui) {
+        let conversations = self.search_conversations.clone();
+        let messages = self.search_messages.clone();
+        let memory = self.search_memory.clone();
+        let mut run = false;
+        let mut open_conversation: Option<String> = None;
+
+        ScrollArea::vertical()
+            .id_salt("search_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Cari lintas judul/ringkasan percakapan, riwayat pesan, dan memori (global + percakapan).")
+                        .color(theme::MUTED),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .desired_width(460.0)
+                            .hint_text("Kata kunci pencarian..."),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        run = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Cari").strong())
+                                .fill(theme::ACCENT)
+                                .stroke(Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        run = true;
+                    }
+                });
+                ui.add_space(8.0);
+
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(format!("Percakapan ({})", conversations.len())).strong());
+                        if conversations.is_empty() {
+                            ui.label(RichText::new("Tidak ada judul/ringkasan yang cocok.").small().color(theme::MUTED));
+                        }
+                        for conv in &conversations {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&conv.title).strong().color(theme::TEXT));
+                                ui.label(RichText::new(format!("· {}", conv.source)).small().color(theme::MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("Buka").clicked() {
+                                        open_conversation = Some(conv.id.clone());
+                                    }
+                                });
+                            });
+                            if let Some(summary) = &conv.summary {
+                                ui.label(RichText::new(truncate_chars(summary, 220)).small().color(theme::MUTED));
+                            }
+                            ui.separator();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(format!("Pesan ({})", messages.len())).strong());
+                        if messages.is_empty() {
+                            ui.label(RichText::new("Tidak ada pesan yang cocok.").small().color(theme::MUTED));
+                        }
+                        for hit in &messages {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        hit.conversation_title,
+                                        hit.message.role.as_str()
+                                    ))
+                                    .strong()
+                                    .color(theme::TEXT),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("Buka").clicked() {
+                                        open_conversation = Some(hit.message.conversation_id.clone());
+                                    }
+                                });
+                            });
+                            ui.label(RichText::new(truncate_chars(&hit.message.content, 260)).small().color(theme::MUTED));
+                            ui.separator();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(format!("Memori ({})", memory.len())).strong());
+                        if memory.is_empty() {
+                            ui.label(RichText::new("Tidak ada memori yang cocok.").small().color(theme::MUTED));
+                        }
+                        for item in &memory {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&item.key).strong().color(theme::TEXT));
+                                ui.label(
+                                    RichText::new(match item.scope {
+                                        MemoryScope::Global => "· global",
+                                        MemoryScope::Conversation => "· percakapan",
+                                    })
+                                    .small()
+                                    .color(theme::MUTED),
+                                );
+                                if let Some(conv_id) = &item.conversation_id
+                                    && ui.small_button("Buka").clicked()
+                                {
+                                    open_conversation = Some(conv_id.clone());
+                                }
+                            });
+                            ui.label(RichText::new(truncate_chars(&item.content, 260)).small().color(theme::MUTED));
+                            ui.separator();
+                        }
+                    });
+                ui.add_space(12.0);
+            });
+
+        if run {
+            self.run_search();
+        }
+        if let Some(id) = open_conversation {
+            self.select_conversation(&id);
+            self.view = View::Chat;
+        }
+    }
+
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         let mut settings = self.settings.clone();
         let mut roots_text = self.roots_text.clone();
+        let mut browser_domains_text = self.browser_domains_text.clone();
+        let mut desktop_apps_text = self.desktop_apps_text.clone();
         let providers = self.providers.clone();
         let reports = self.provider_reports.clone();
         let mut openai_key_input = self.openai_key_input.clone();
@@ -1200,6 +1770,71 @@ impl IrisApp {
                         permission_row(ui, "Git tulis (commit)", &mut settings.permissions.git_write);
                         permission_row(ui, "Browser automation", &mut settings.permissions.browser);
                         permission_row(ui, "Desktop automation", &mut settings.permissions.desktop);
+                    });
+
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Browser & Desktop Automation").strong());
+                        ui.label(
+                            RichText::new("Browser memakai profil terkelola terpisah (CDP port) dan tidak pernah menyentuh profil/cookie browser pengguna. Desktop memakai Windows UI Automation.")
+                                .small()
+                                .color(theme::MUTED),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Browser executable (kosong = auto)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut settings.browser.executable)
+                                    .desired_width(360.0)
+                                    .hint_text("msedge.exe / chrome.exe"),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("CDP port");
+                            ui.add(
+                                egui::DragValue::new(&mut settings.browser.cdp_port)
+                                    .range(1..=65535),
+                            );
+                            ui.checkbox(&mut settings.browser.headless, "Headless");
+                            ui.label("Timeout (ms)");
+                            ui.add(
+                                egui::DragValue::new(&mut settings.browser.timeout_ms)
+                                    .range(2000..=120000),
+                            );
+                        });
+                        ui.label(RichText::new("Allowed domains (satu per baris; exact host, *.domain, atau * untuk semua http/https)").small().color(theme::MUTED));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut browser_domains_text)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Allowed desktop apps (satu executable per baris, mis. notepad.exe; * untuk semua)").small().color(theme::MUTED));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut desktop_apps_text)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Konteks & Ringkasan").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Max chars");
+                            ui.add(egui::DragValue::new(&mut settings.context.max_chars).range(4000..=200000));
+                            ui.label("History limit");
+                            ui.add(egui::DragValue::new(&mut settings.context.history_limit).range(1..=500));
+                            ui.label("Memory limit");
+                            ui.add(egui::DragValue::new(&mut settings.context.memory_limit).range(0..=50));
+                            ui.label("Keep recent");
+                            ui.add(egui::DragValue::new(&mut settings.context.keep_recent_messages).range(1..=100));
+                        });
                     });
 
                 ui.add_space(10.0);
@@ -1444,6 +2079,8 @@ impl IrisApp {
 
         self.settings = settings;
         self.roots_text = roots_text;
+        self.browser_domains_text = browser_domains_text;
+        self.desktop_apps_text = desktop_apps_text;
         self.openai_key_input = openai_key_input.clone();
         self.gemini_key_input = gemini_key_input.clone();
         if save {
@@ -1467,6 +2104,27 @@ impl IrisApp {
         }
         if autostart_toggle {
             self.toggle_autostart();
+        }
+    }
+
+    fn poll_tray(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+            match event.id.0.as_str() {
+                "show" => focus_main_window(ctx),
+                "new_chat" => {
+                    self.new_chat();
+                    focus_main_window(ctx);
+                }
+                "quit" => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                _ => {}
+            }
+        }
+        while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+            if matches!(event, tray_icon::TrayIconEvent::Click { .. }) {
+                focus_main_window(ctx);
+            }
         }
     }
 
@@ -1577,6 +2235,7 @@ impl IrisApp {
 impl eframe::App for IrisApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_tray(&ctx);
         self.poll_background(&ctx);
 
         egui::Panel::left("sidebar")
@@ -1609,12 +2268,73 @@ impl eframe::App for IrisApp {
             .show(ui, |ui| match self.view {
                 View::Chat => self.chat(ui),
                 View::Tools => self.tools_view(ui),
+                View::Memory => self.memory_view(ui),
+                View::Search => self.search_view(ui),
                 View::Settings => self.settings_view(ui),
             });
 
         self.approval_modal(&ctx);
         ctx.request_repaint_after(Duration::from_millis(120));
     }
+}
+
+fn focus_main_window(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
+fn tray_icon_rgba() -> Vec<u8> {
+    let size = 32usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 - 15.5;
+            let dy = y as f32 - 15.5;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let (r, g, b, a) = if dist > 14.5 {
+                (0, 0, 0, 0)
+            } else if dist > 11.5 {
+                (96, 165, 250, 255)
+            } else if dist > 4.5 {
+                (24, 32, 48, 255)
+            } else {
+                (56, 189, 248, 255)
+            };
+            let idx = (y * size + x) * 4;
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = a;
+        }
+    }
+    rgba
+}
+
+fn build_tray_icon(ctx: &egui::Context) -> Option<TrayIcon> {
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{TrayIconBuilder, TrayIconEvent};
+
+    let show = MenuItem::with_id("show", "Tampilkan Iris", true, None);
+    let new_chat = MenuItem::with_id("new_chat", "Percakapan Baru", true, None);
+    let separator = PredefinedMenuItem::separator();
+    let quit = MenuItem::with_id("quit", "Keluar", true, None);
+    let menu = Menu::new();
+    menu.append_items(&[&show, &new_chat, &separator, &quit])
+        .ok()?;
+
+    let repaint_ctx = ctx.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |_| repaint_ctx.request_repaint())));
+    let repaint_ctx = ctx.clone();
+    TrayIconEvent::set_event_handler(Some(move |_| repaint_ctx.request_repaint()));
+
+    let icon = tray_icon::Icon::from_rgba(tray_icon_rgba(), 32, 32).ok()?;
+    TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_icon(icon)
+        .with_tooltip("Iris - Universal AI Harness")
+        .build()
+        .ok()
 }
 
 // ---------------------------------------------------------------------------

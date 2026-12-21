@@ -282,6 +282,69 @@ impl Database {
         Ok(out)
     }
 
+    /// Case-insensitive substring search across conversation titles and summaries.
+    pub fn search_conversations(&self, query: &str, limit: usize) -> Result<Vec<Conversation>> {
+        let escaped = query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM conversations
+             WHERE title LIKE ?1 ESCAPE '\\' OR summary LIKE ?1 ESCAPE '\\'
+             ORDER BY updated_at DESC, created_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64], row_to_conversation)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Remove a conversation link and enqueue `conversation.unlinked`.
+    pub fn remove_conversation_link(
+        &self,
+        conversation_id: &str,
+        external_client: &str,
+        external_reference: &str,
+    ) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "DELETE FROM conversation_links
+             WHERE conversation_id = ?1 AND external_client = ?2 AND external_reference = ?3",
+            params![conversation_id, external_client, external_reference],
+        )?;
+        if changed > 0 {
+            let now = now_ms();
+            let event_id = iris_common::new_id("evt");
+            let payload = serde_json::json!({
+                "conversation_id": conversation_id,
+                "external_client": external_client,
+                "external_reference": external_reference,
+            });
+            tx.execute(
+                "INSERT INTO bridge_events (id, event_type, conversation_id, payload, status, idempotency_key, attempts, created_at)
+                 VALUES (?1, 'conversation.unlinked', ?2, ?3, 'pending', ?4, 0, ?5)",
+                params![
+                    event_id,
+                    conversation_id,
+                    serde_json::to_string(&payload)?,
+                    format!("conversation.unlinked:{event_id}"),
+                    now
+                ],
+            )?;
+            tx.execute(
+                "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+                params![now, conversation_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
     /// Update summary and enqueue an event atomically.
     pub fn update_conversation_summary(
         &self,

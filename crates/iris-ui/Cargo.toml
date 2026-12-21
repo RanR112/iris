@@ -13,3 +13,4 @@ iris-core = { path = "../iris-core" }
 iris-platform = { path = "../iris-platform" }
 serde_json.workspace = true
 tokio.workspace = true
+tray-icon.workspace = true

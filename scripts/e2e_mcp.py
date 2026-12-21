@@ -144,10 +144,15 @@ def main() -> int:
                 "list_available_tools",
                 "request_tool_execution",
                 "get_tool_execution_status",
+                "summarize_conversation",
+                "handoff_conversation",
+                "select_provider",
+                "delegate_task",
             ]
         )
         assert names == expected, f"tool list mismatch: {names}"
         print(f"tools/list ok: {len(names)} tools")
+        assert len(names) == 17, f"expected 17 MCP tools, got {len(names)}"
 
         assert client.call_tool("get_active_conversation")["conversation"] is None
 
@@ -196,6 +201,9 @@ def main() -> int:
 
         messages = client.call_tool("get_messages", {"conversation_id": conv_id})["messages"]
         assert len(messages) == 2, messages
+        summarized = client.call_tool("summarize_conversation", {"conversation_id": conv_id})
+        assert "Ringkasan" in summarized["summary"], summarized
+        print("summarize_conversation ok")
 
         linked = client.call_tool(
             "link_conversation",
@@ -233,6 +241,33 @@ def main() -> int:
             "search_conversation_history", {"query": "hello from claude"}
         )["hits"]
         assert len(hits) >= 1 and hits[0]["conversation_title"] == "E2E Shared"
+
+        selection = client.call_tool(
+            "select_provider", {"task_hint": "halo apa kabar"}
+        )
+        assert selection["provider_id"] == "iris-echo", selection
+        handoff = client.call_tool(
+            "handoff_conversation",
+            {
+                "conversation_id": conv_id,
+                "target_provider_id": "iris-echo",
+                "note": "e2e handoff",
+            },
+        )
+        assert handoff["to_provider"] == "iris-echo" and handoff["event_id"], handoff
+        delegated = client.call_tool(
+            "delegate_task",
+            {
+                "parent_conversation_id": conv_id,
+                "title": "E2E Child",
+                "task": "halo delegasi e2e",
+                "provider_id": "iris-echo",
+            },
+        )
+        assert delegated["provider_id"] == "iris-echo", delegated
+        assert "halo delegasi e2e" in delegated["response_content"], delegated
+        assert delegated["conversation"]["source"] == "agent-delegation", delegated
+        print("select_provider + handoff + delegate_task ok")
 
         available = client.call_tool("list_available_tools")["tools"]
         tool_names = sorted(t["descriptor"]["name"] for t in available)
@@ -287,14 +322,17 @@ def main() -> int:
             pending_approvals = con.execute(
                 "SELECT COUNT(*) FROM approvals WHERE status = 'pending'"
             ).fetchone()[0]
-            summary = con.execute("SELECT summary FROM conversations").fetchone()[0]
+            summary = con.execute(
+                "SELECT summary FROM conversations WHERE id = ?", (conv_id,)
+            ).fetchone()[0]
         finally:
             con.close()
-        assert conv_count == 1, conv_count
-        assert msg_count == 2, msg_count
+        assert conv_count == 2, conv_count
+        assert msg_count == 4, msg_count
         assert pending_approvals == 1, pending_approvals
-        # conversation.created + linked + 2 appended + summary + 2 memory + tool events
-        assert pending_events >= 7, pending_events
+        # Parent conversation, links, messages, summary, memory, tool events,
+        # handoff, and the delegated child conversation/messages.
+        assert pending_events >= 12, pending_events
         assert summary.startswith("Ringkasan E2E")
         print(f"persistence ok: events pending={pending_events}, approvals={pending_approvals}")
         print("E2E MCP PASS")
