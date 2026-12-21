@@ -1,0 +1,11 @@
+[package]
+name = "iris-permissions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iris-common = { path = "../iris-common" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

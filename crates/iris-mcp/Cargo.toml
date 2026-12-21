@@ -1,0 +1,16 @@
+[package]
+name = "iris-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+iris-common = { path = "../iris-common" }
+iris-core = { path = "../iris-core" }
+iris-orchestrator = { path = "../iris-orchestrator" }
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

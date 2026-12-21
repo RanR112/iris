@@ -1,0 +1,20 @@
+[package]
+name = "iris-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+iris-common = { path = "../iris-common" }
+iris-database = { path = "../iris-database" }
+iris-memory = { path = "../iris-memory" }
+iris-orchestrator = { path = "../iris-orchestrator" }
+iris-permissions = { path = "../iris-permissions" }
+iris-providers = { path = "../iris-providers" }
+iris-tools = { path = "../iris-tools" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

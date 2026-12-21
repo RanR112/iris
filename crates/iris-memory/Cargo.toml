@@ -1,0 +1,10 @@
+[package]
+name = "iris-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iris-common = { path = "../iris-common" }
+iris-database = { path = "../iris-database" }
+serde_json.workspace = true

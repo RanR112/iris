@@ -1,0 +1,19 @@
+[package]
+name = "iris-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "iris-desktop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true
+iris-common = { path = "../iris-common" }
+iris-core = { path = "../iris-core" }
+iris-ui = { path = "../iris-ui" }
+tracing.workspace = true
+tracing-subscriber.workspace = true
