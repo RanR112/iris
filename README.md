@@ -36,9 +36,22 @@ Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Imp
   - Handoff eksplisit (`handoff_conversation` / ganti provider di UI saat percakapan berisi pesan): menyimpan `preferred_provider:<conversation_id>` dan event `conversation.handoff`.
   - Delegasi (`delegate_task`): membuat percakapan child `agent-delegation`, opsional menautkan ke parent (`external_client="parent"`), mengirim task lewat provider terpilih, kedalaman maksimum 2.
 - **Shared memory** global & per-conversation dengan UI kelola (tambah/update/hapus), tautan percakapan (tambah/hapus), serta pencarian global substring atas percakapan, pesan, dan memori.
-- **Installer MSI per-user** (`installer/Iris.wxs`, `scripts/package.ps1`): install ke `%LOCALAPPDATA%\Programs\Iris`, shortcut Start Menu, upgrade mempertahankan data di `%APPDATA%\Iris`; mendukung Authenticode signing lewat `signtool` bila sertifikat tersedia.
+- **Installer MSI per-user & portable ZIP** (`installer/Iris.wxs`, `scripts/package.ps1`): MSI install ke `%LOCALAPPDATA%\Programs\Iris`, membuat shortcut Start Menu, upgrade mempertahankan data di `%APPDATA%\Iris`; portable ZIP berisi kedua exe + `README.txt`; checksum SHA-256 ditulis ke `SHA256SUMS.txt`; mendukung Authenticode signing lewat `signtool` bila sertifikat tersedia.
+- **GitHub Releases** — workflow `.github/workflows/release.yml` membangun dan mempublikasikan MSI, portable ZIP, dan checksum saat tag `v*` di-push. Brief logo ada di [`LOGO.md`](LOGO.md).
 
 ## Mulai Cepat
+
+### Unduh & Menjalankan (tanpa build)
+
+Rilis Windows x64 tersedia di halaman [GitHub Releases](https://github.com/RanR112/iris/releases/latest):
+
+- **`Iris-0.1.0-x64.msi`** — installer per-user (tanpa admin), membuat shortcut Start Menu. Disarankan untuk pemakaian sehari-hari.
+- **`Iris-0.1.0-windows-x64-portable.zip`** — ekstrak seluruh isi ZIP ke satu folder, lalu jalankan `iris-desktop.exe`. Pastikan `iris-bridge.exe` tetap berada di folder yang sama.
+- **`SHA256SUMS.txt`** — checksum SHA-256 untuk MSI dan portable ZIP.
+
+Binary dan MSI belum ditandatangani Authenticode, jadi Windows SmartScreen dapat menampilkan peringatan dari publisher yang tidak dikenal. Verifikasi checksum SHA-256 dengan `Get-FileHash -Algorithm SHA256 <file>` sebelum menjalankan.
+
+### Dari Source
 
 Prasyarat: Windows 10/11, Rust stable (toolchain di `rust-toolchain.toml`), Git. Untuk provider agent: CLI `opencode` atau `codex` terpasang dan login (atau `CODEX_API_KEY`); untuk API resmi: API key OpenAI-compatible/Gemini lewat environment variable atau disimpan di Settings > Kredensial Provider.
 
@@ -66,14 +79,27 @@ cargo run -p iris-desktop
 cargo build --release -p iris-desktop -p iris-bridge
 # hasil: target\release\iris-desktop.exe dan target\release\iris-bridge.exe
 
-# Opsional: bangun installer MSI (WiX: dotnet tool install --global wix --version 5.0.2)
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
-# hasil: dist\Iris-0.1.0-x64.msi
+# Opsional: bangun MSI + portable ZIP + checksum (WiX: dotnet tool install --global wix --version 5.0.2)
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+# hasil:
+#   dist\Iris-0.1.0-x64.msi
+#   dist\Iris-0.1.0-windows-x64-portable.zip
+#   dist\SHA256SUMS.txt
 ```
 
 Letakkan kedua exe dalam folder yang sama agar fitur autostart UI menemukan `iris-bridge.exe` di sebelah `iris-desktop.exe`. Installer MSI memasang keduanya ke `%LOCALAPPDATA%\Programs\Iris` (per-user, tanpa admin) dan menjaga data pengguna di `%APPDATA%\Iris` saat upgrade. Untuk menandatangani binary dan MSI, sediakan sertifikat Authenticode di certificate store user lalu jalankan `scripts\package.ps1 -Sign -CertificateThumbprint <thumbprint>` (atau env `IRIS_SIGN_CERT_THUMBPRINT`); repo tidak menyimpan sertifikat/private key.
 
 Browser automation membutuhkan Chrome atau Edge terpasang (auto-deteksi, atau isi path executable di Settings). Desktop automation hanya tersedia di sesi Windows interaktif.
+
+### Rilis ke GitHub
+
+Workflow [`release.yml`](.github/workflows/release.yml) berjalan otomatis saat tag `v*` di-push (atau manual lewat tab Actions → *Release Windows x64*). Workflow akan:
+
+1. Memverifikasi tag sama dengan versi di `Cargo.toml`.
+2. Build release Rust + MSI + portable ZIP + `SHA256SUMS.txt` lewat `scripts/package.ps1`.
+3. Mempublikasikan GitHub Release dengan ketiga file tersebut dan catatan rilis dari `docs/releases/<tag>.md` bila tersedia (fallback: catatan otomatis GitHub).
+
+Untuk merilis versi baru: perbarui versi di `Cargo.toml`, tambahkan `docs/releases/vX.Y.Z.md`, commit, lalu `git tag vX.Y.Z` dan `git push origin vX.Y.Z`. Rilis `v0.1.0` memakai [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Provider
 
@@ -305,9 +331,10 @@ crates/
 migrations/          0001_init.sql, 0002_provider_usage.sql
 scripts/              e2e_mcp.py, e2e_pipe.py, package.ps1
 remote/               aplikasi Vercel remote MCP relay (TypeScript, mcp-handler, Upstash Redis) + tests
-docs/                 arsitektur, keputusan, MCP, keamanan, provider, checklist MVP
-resources/            placeholder prompt/aset (tahap lanjut)
-installer/            Iris.wxs (MSI per-user), README.md
+docs/                 arsitektur, keputusan, MCP, keamanan, provider, checklist MVP, releases/v0.1.0.md
+resources/            placeholder prompt/aset (tahap lanjut); brief logo di LOGO.md
+installer/            Iris.wxs (MSI per-user), PORTABLE_README.txt, README.md
+.github/workflows/    release.yml (build + publikasi GitHub Release saat tag v*)
 ```
 
 ## Status MVP & Keterbatasan
@@ -337,6 +364,8 @@ Catatan status remote relay: implementasi dan test lokal lulus (unit/HTTP/SSE, p
 
 Dokumen lain:
 
+- [`LOGO.md`](LOGO.md) — brief dan instruksi pembuatan logo Iris
+- [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md) — catatan rilis v0.1.0
 - [`docs/architecture.md`](docs/architecture.md)
 - [`docs/decisions.md`](docs/decisions.md)
 - [`docs/mcp-integration.md`](docs/mcp-integration.md)

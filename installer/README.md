@@ -6,9 +6,13 @@ Installer MSI tersedia di `installer/Iris.wxs` dan dibangun lewat `scripts/packa
 # sekali saja: install WiX CLI (versi 5 tidak memerlukan persetujuan OSMF WiX 7)
 dotnet tool install --global wix --version 5.0.2
 
-# build release + MSI
+# build release + MSI + portable ZIP + checksum
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
-# hasil: dist\Iris-0.1.0-x64.msi (dan .wixpdb)
+# hasil:
+#   dist\Iris-0.1.0-x64.msi
+#   dist\Iris-0.1.0-windows-x64-portable.zip
+#   dist\SHA256SUMS.txt
+#   (plus .wixpdb)
 ```
 
 Jika binary release sudah ada:
@@ -19,10 +23,13 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 
 Isi paket:
 
-- `iris-desktop.exe` dan `iris-bridge.exe` dipasang ke `%LOCALAPPDATA%\Programs\Iris` (`Scope="perUser"`, tanpa admin).
-- Shortcut Start Menu `Iris.lnk` menunjuk ke `iris-desktop.exe`.
+- **MSI** memasang `iris-desktop.exe` dan `iris-bridge.exe` ke `%LOCALAPPDATA%\Programs\Iris` (`Scope="perUser"`, tanpa admin), membuat shortcut Start Menu `Iris.lnk` yang menunjuk ke `iris-desktop.exe`.
+- **Portable ZIP** berisi kedua exe dan `README.txt` dari `installer\PORTABLE_README.txt`; ekstrak lalu jalankan `iris-desktop.exe`.
+- **SHA256SUMS.txt** berisi checksum SHA-256 MSI dan portable ZIP.
 - Upgrade memakai `MajorUpgrade`; data pengguna di `%APPDATA%\Iris` (`config.toml`, `iris.db`, `workspace`) tidak disentuh oleh installer/uninstaller.
 - Uninstall lewat **Settings → Apps → Iris** atau `msiexec /x dist\Iris-0.1.0-x64.msi`.
+
+Rilis GitHub otomatis dibuat oleh `.github/workflows/release.yml` saat tag `v*` di-push (lihat `docs/releases/v0.1.0.md`).
 
 ## Code signing (Authenticode)
 
@@ -37,9 +44,10 @@ Repo tidak menyimpan sertifikat, private key, atau password. Timestamp default `
 
 ## Verifikasi yang sudah dilakukan
 
-- `scripts\package.ps1 -SkipBuild` menghasilkan `dist\Iris-0.1.0-x64.msi` (±10 MB).
-- `msiexec /i ... /qn` berhasil (exit 0): kedua exe terpasang di `%LOCALAPPDATA%\Programs\Iris` dan shortcut Start Menu dibuat.
-- `msiexec /x ... /qn` berhasil (exit 0): folder install dan shortcut dihapus.
+- `scripts\package.ps1` (build release penuh) menghasilkan `dist\Iris-0.1.0-x64.msi` (±10 MB), `dist\Iris-0.1.0-windows-x64-portable.zip` (±12 MB), dan `dist\SHA256SUMS.txt`; checksum terverifikasi cocok.
+- Portable ZIP diekstrak dan `iris-desktop.exe` dijalankan dengan `IRIS_DATA_DIR` sementara: aplikasi tetap hidup, membuat `config.toml` dan `iris.db`.
+- `msiexec /i ... /qn` berhasil (exit 0): kedua exe terpasang di `%LOCALAPPDATA%\Programs\Iris`, shortcut Start Menu dibuat, dan `iris-bridge.exe --version` melaporkan `0.1.0`.
+- `msiexec /x ... /qn` berhasil (exit 0): folder install dihapus.
 
 ## Belum tercakup
 

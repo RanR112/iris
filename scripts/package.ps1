@@ -1,4 +1,5 @@
-# Build Iris Desktop + Iris Bridge and package them as a per-user MSI.
+# Build Iris Desktop + Iris Bridge and package them as a per-user MSI,
+# a portable ZIP, and a SHA256SUMS.txt manifest.
 # Optional Authenticode signing uses a certificate already in the user's
 # certificate store (thumbprint from -CertificateThumbprint or
 # IRIS_SIGN_CERT_THUMBPRINT). No certificate/private key is stored by this repo.
@@ -87,3 +88,29 @@ if ($LASTEXITCODE -ne 0) { throw "wix build gagal" }
 
 Invoke-Sign $msi
 Write-Host "MSI dibuat: $msi"
+
+$portableZip = Join-Path $dist "Iris-$version-windows-x64-portable.zip"
+if (Test-Path $portableZip) { Remove-Item $portableZip -Force }
+
+$staging = Join-Path ([System.IO.Path]::GetTempPath()) ("iris-portable-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $staging | Out-Null
+try {
+    Copy-Item $desktop (Join-Path $staging "iris-desktop.exe")
+    Copy-Item $bridge (Join-Path $staging "iris-bridge.exe")
+    $portableReadme = Join-Path $root "installer\PORTABLE_README.txt"
+    if (Test-Path $portableReadme) {
+        Copy-Item $portableReadme (Join-Path $staging "README.txt")
+    }
+    Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $portableZip -Force
+} finally {
+    Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Host "Portable ZIP dibuat: $portableZip"
+
+$checksumFile = Join-Path $dist "SHA256SUMS.txt"
+$lines = foreach ($asset in @($msi, $portableZip)) {
+    $hash = (Get-FileHash -Algorithm SHA256 -Path $asset).Hash.ToLowerInvariant()
+    "$hash  $(Split-Path -Leaf $asset)"
+}
+Set-Content -Path $checksumFile -Value $lines -Encoding ascii
+Write-Host "Checksum SHA-256 ditulis: $checksumFile"
