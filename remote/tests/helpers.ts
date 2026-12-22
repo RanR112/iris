@@ -82,7 +82,7 @@ export class McpHttpClient {
     const result = (await this.request("initialize", {
       protocolVersion: "2025-11-25",
       capabilities: {},
-      clientInfo: { name: "iris-remote-test", version: "0.1.0" },
+      clientInfo: { name: "iris-remote-test", version: "0.2.0" },
     })) as { protocolVersion?: string; serverInfo?: unknown };
     if (result.protocolVersion) this.protocolVersion = result.protocolVersion;
     await this.notify("notifications/initialized");

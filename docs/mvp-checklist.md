@@ -6,11 +6,13 @@ Dokumen ini memetakan kriteria MVP di `Rancangan Awal.md` ke status implementasi
 
 - [x] `cargo test --workspace` lulus untuk seluruh crate (termasuk test baru Phase 5/6).
 - [x] `cargo clippy --workspace --all-targets` bersih tanpa warning.
-- [x] `cargo build --workspace` / `cargo build --release -p iris-desktop -p iris-bridge` menghasilkan kedua binary.
+- [x] `cargo build --workspace` / `cargo build --release -p iris-desktop -p iris-bridge` menghasilkan `Iris.exe` dan `iris-bridge.exe` dengan resource icon/metadata Windows.
 - [x] `cargo test -p iris-tools --lib -- --ignored --nocapture` lulus live smoke: Chrome headless terkelola (navigate/read_text/screenshot, domain lain ditolak) dan desktop UIA (list_windows/list_controls/screenshot).
 - [x] `python scripts/e2e_mcp.py` lulus: MCP stdio 17 tools, idempotency, approval gate, summarize/handoff/select_provider/delegate_task, events/approvals persisten.
 - [x] `python scripts/e2e_pipe.py` lulus: named pipe `ping`, `status`, `events`, command tidak dikenal.
-- [x] `powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -SkipBuild` menghasilkan `dist/Iris-0.1.0-x64.msi`; `msiexec /i` dan `/x` diuji (exit 0, file + shortcut dibuat/dihapus).
+- [x] `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` menghasilkan `dist/Iris-0.2.0-x64.msi`, portable ZIP, dan `SHA256SUMS.txt`; `msiexec /i` dan `/x` diuji (exit 0, file + shortcut dibuat/dihapus), upgrade dari v0.1.0 menghapus `iris-desktop.exe` lama.
+- [x] `Iris.exe` portable smoke test: PE subsystem Windows GUI (tanpa terminal), proses tampil sebagai `Iris`, icon/metadata benar, logo tampil di sidebar dan welcome screen, data dibuat di `IRIS_DATA_DIR`.
+- [x] Remote relay: `npm run typecheck` + `npm run test:all` lulus (16 test relay/Upstash + E2E worker Rust); production Vercel `/api/health` 200 dan `/api/mcp` tanpa token 401.
 
 Cakupan test Rust:
 
@@ -42,13 +44,13 @@ Cakupan test Rust:
 - [ ] Pilih provider **Auto (routing cerdas)** di topbar; pada percakapan berisi pesan, ganti ke provider `ready` lain → notice handoff muncul dan preferensi tersimpan.
 - [ ] Di **Pengaturan → Browser & Desktop Automation**, isi allowlist domain/app (satu per baris) dan simpan; di tab **Tools** jalankan `browser.navigate` ke URL diizinkan → modal approval muncul; setujui → screenshot tersimpan di `.iris\artifacts\`. Jalankan `desktop.list_windows`/`desktop.screenshot` → approval yang sama.
 - [ ] Klik tray icon → menu Tampilkan Iris / Percakapan Baru / Keluar berfungsi.
-- [ ] Install `dist\Iris-0.1.0-x64.msi`, jalankan Iris dari Start Menu, lalu uninstall; data di `%APPDATA%\Iris` tetap ada.
+- [ ] Install `dist\Iris-0.2.0-x64.msi`, jalankan `Iris.exe` dari Start Menu, lalu uninstall; data di `%APPDATA%\Iris` tetap ada.
 
 ## Kriteria MVP dari Rancangan
 
 | Kriteria | Status | Bukti |
 |---|---|---|
-| Desktop app local-first berjalan | Selesai | `iris-desktop` launch check, screenshot UI |
+| Desktop app local-first berjalan | Selesai | `Iris.exe` launch check (tanpa console), screenshot UI dengan logo resmi, tray/window/exe icon |
 | Chat multi-provider dengan riwayat persisten | Selesai | `iris-echo`, OpenCode/Codex CLI, OpenAI-compatible API, Gemini API; SQLite `conversations`/`messages` |
 | Capability matrix, normalisasi error, usage tracking | Selesai (Phase 4) | `provider_reports()`, `ProviderError`, `provider_usage`, Settings UI |
 | Shared conversation eksplisit | Selesai | tombol Bagikan, `active_conversation_id`, MCP read tools |
@@ -60,10 +62,11 @@ Cakupan test Rust:
 | Tool lokal dasar | Selesai (19 tool: 9 dasar + 4 browser + 6 desktop) | filesystem, PowerShell, git, CDP browser, UIA desktop |
 | Audit log tool/approval | Selesai | `tool_executions`, `approvals` |
 | Tidak ada ekstraksi cookie/session token | Selesai | tidak ada kode semacam itu; provider hanya jalur resmi |
-| Remote MCP relay (`remote/` di Vercel + `iris-bridge relay`) | Selesai (static bearer; OAuth belum) | `/api/mcp` Streamable HTTP + Upstash Redis + worker outbound; 17 tools sama; test lokal/E2E lulus; lihat `remote/README.md` |
+| Remote MCP relay (`remote/` di Vercel + `iris-bridge relay`) | Selesai (static bearer; OAuth belum) | `/api/mcp` Streamable HTTP + Upstash Redis + worker outbound; 17 tools sama; import ESM `.js`, dukungan env `IRIS_KV_REST_API_*`, prefix Redis dapat dikonfigurasi; 16 test + E2E lulus; production health 200 / auth 401; lihat `remote/README.md` |
 | Browser/desktop tools | Selesai (Phase 5) | `browser.*` CDP profil terkelola + allowlist domain; `desktop.*` UIA + allowlist app; approval `ask`; live test ignored lulus |
 | Advanced orchestration | Selesai (Phase 6) | budget konteks + auto-summary, routing `auto`, handoff + event, delegasi depth 2, memory manager/link viewer/search global |
 | Credential Manager/DPAPI | Selesai untuk API key | `WindowsCredentialStore` (`keyring` windows-native), Settings simpan/hapus, test roundtrip nyata |
 | Login akun web/OAuth di dalam Iris | Belum | akun resmi memakai login CLI (OpenCode/Codex) atau API key di Credential Manager |
 | System tray | Selesai | `tray-icon` di `iris-ui`, menu Tampilkan/Percakapan Baru/Keluar |
+| Branding & logo | Selesai (v0.2.0) | `resources/icons/iris-logo.png` + `iris.ico`; UI/sidebar/welcome, tray, window/taskbar, resource exe, MSI/shortcut/ARP |
 | Installer & code signing | MSI selesai; signing pipeline siap | `installer/Iris.wxs` + `scripts/package.ps1` (WiX 5), `-Sign` butuh sertifikat penerbit; MSIX/auto-update belum |

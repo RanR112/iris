@@ -1,5 +1,5 @@
-import { createRelayRuntime, type RelayRuntime } from "./config";
-import type { RouteHandler } from "./api";
+import { createRelayRuntime, type RelayRuntime } from "./config.js";
+import type { RouteHandler } from "./api.js";
 
 /**
  * Wraps a route with lazy environment loading so a missing Vercel environment

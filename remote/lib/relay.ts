@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
-import { relayTtls, type RelayJob, type RelayResult, type RelayStore } from "./store";
+import { relayTtls, type RelayJob, type RelayResult, type RelayStore } from "./store.js";
 
 const POLL_START_MS = 150;
 const POLL_MAX_MS = 1000;

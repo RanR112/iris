@@ -1,12 +1,12 @@
 import { createMcpHandler } from "mcp-handler";
-import { isAuthorized, unauthorizedResponse } from "./auth";
-import type { RelayRuntime } from "./config";
-import { callLocalTool } from "./relay";
-import { relayTtls } from "./store";
-import { SERVER_INSTRUCTIONS, irisTools } from "./tools";
+import { isAuthorized, unauthorizedResponse } from "./auth.js";
+import type { RelayRuntime } from "./config.js";
+import { callLocalTool } from "./relay.js";
+import { relayTtls } from "./store.js";
+import { SERVER_INSTRUCTIONS, irisTools } from "./tools.js";
 
 const SERVICE_NAME = "iris-remote-mcp";
-const SERVICE_VERSION = "0.1.0";
+const SERVICE_VERSION = "0.2.0";
 const MAX_WORKER_BODY_BYTES = 512 * 1024;
 const JOB_ID_PATTERN = /^[A-Za-z0-9_-]{8,96}$/;
 

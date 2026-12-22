@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 eframe.workspace = true
 egui.workspace = true
+image.workspace = true
 iris-common = { path = "../iris-common" }
 iris-core = { path = "../iris-core" }
 iris-platform = { path = "../iris-platform" }

@@ -12,6 +12,8 @@
       Manufacturer="Randy" />
     <MajorUpgrade DowngradeErrorMessage="Versi Iris yang lebih baru sudah terpasang." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="IrisIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="IrisIcon.ico" />
 
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcutComponent" Guid="0F7570B7-0671-4F8A-9DB8-DFEF314CB1DF">
@@ -19,7 +21,8 @@
           Id="IrisStartMenuShortcut"
           Name="Iris"
           Description="Iris - Universal AI Harness"
-          Target="[INSTALLFOLDER]iris-desktop.exe"
+          Target="[INSTALLFOLDER]Iris.exe"
+          Icon="IrisIcon.ico"
           WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveIrisStartMenuFolder" On="uninstall" />
         <RegistryValue
@@ -35,8 +38,8 @@
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Iris">
-          <Component Id="IrisDesktopComponent" Guid="AC5837C8-4CF8-4F08-8ACB-845062F6B0B5">
-            <File Id="IrisDesktopExe" Source="$(var.ReleaseDir)\iris-desktop.exe" KeyPath="yes" />
+          <Component Id="IrisDesktopComponent" Guid="10C7460A-1C3E-4095-95A0-A6EBD570A2A3">
+            <File Id="IrisExe" Source="$(var.ReleaseDir)\Iris.exe" KeyPath="yes" />
           </Component>
           <Component Id="IrisBridgeComponent" Guid="E4122B9B-F3C1-4213-96BF-38B83A242A47">
             <File Id="IrisBridgeExe" Source="$(var.ReleaseDir)\iris-bridge.exe" KeyPath="yes" />

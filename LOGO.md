@@ -225,4 +225,4 @@ resources/icons/
 
 ---
 
-**Status:** brief awal — aset logo resmi belum dibuat; tray icon saat ini masih placeholder prosedural. Setelah aset tersedia, ikuti bagian 9 untuk integrasi ke aplikasi dan installer.
+**Status:** Diimplementasikan pada v0.2.0 dengan aset resmi `resources/icons/iris-logo.png` dan `resources/icons/iris.ico` (logo bunga iris + orbit emas yang disediakan pemilik proyek). Integrasi mencakup sidebar/welcome UI, tray icon, window/taskbar icon, resource `Iris.exe` + `iris-bridge.exe`, MSI/shortcut Start Menu, dan `ARPPRODUCTICON`. Placeholder tray prosedural sudah dihapus.

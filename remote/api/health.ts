@@ -1,4 +1,4 @@
-import { handleHealthRequest } from "../lib/api";
+import { handleHealthRequest } from "../lib/api.js";
 
 const route = {
   async fetch(request: Request): Promise<Response> {

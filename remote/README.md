@@ -30,8 +30,9 @@ Token MCP dan worker **wajib berbeda**; token MCP tidak bisa memakai endpoint wo
 |---|---|---|
 | `IRIS_RELAY_MCP_TOKEN` | ya | Bearer token untuk klien MCP, minimal 16 karakter. |
 | `IRIS_RELAY_WORKER_TOKEN` | ya | Bearer token untuk `iris-bridge relay`, minimal 16 karakter, harus berbeda dari token MCP. |
-| `UPSTASH_REDIS_REST_URL` atau `KV_REST_API_URL` | ya untuk Upstash | URL REST Upstash Redis (biasanya diisi otomatis oleh integrasi Vercel Marketplace). |
-| `UPSTASH_REDIS_REST_TOKEN` atau `KV_REST_API_TOKEN` | ya untuk Upstash | Token REST Upstash Redis. |
+| `IRIS_KV_REST_API_URL` / `IRIS_KV_REST_API_TOKEN` | ya untuk Upstash | Nama yang dihasilkan integrasi Vercel Marketplace saat memakai prefix proyek `IRIS_`; didukung otomatis. |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` atau `KV_REST_API_URL` / `KV_REST_API_TOKEN` | ya untuk Upstash | Alternatif nama standar Upstash/Vercel. |
+| `IRIS_RELAY_KEY_PREFIX` | tidak | Prefix semua key Redis. Default `iris:relay:v1`. Wajib unik jika database dipakai bersama project lain. |
 | `IRIS_RELAY_WAIT_MS` | tidak | Batas tunggu klien MCP dalam ms. Default 45000; nilai di-clamp 3000–55000. |
 | `IRIS_RELAY_STORE` | tidak | Default `upstash`. Nilai `memory` hanya untuk test/local non-produksi dan ditolak bila `VERCEL_ENV=production`. |
 
@@ -41,9 +42,26 @@ Jangan pernah commit `.env`, `.env.local`, atau token asli. Contoh ada di [`.env
 
 1. Buat proyek Vercel (disarankan lewat integrasi Git dengan **Root Directory** `remote`).
 2. Di Vercel Marketplace, tambahkan **Upstash Redis** ke proyek tersebut untuk environment Production (dan Preview bila ingin preview ikut berfungsi).
-3. Pastikan environment variable REST Upstash tersedia ke Functions: `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN` atau `KV_REST_API_URL`/`KV_REST_API_TOKEN`.
+3. Pastikan environment variable REST Upstash tersedia ke Functions. Integrasi Vercel Marketplace dapat memberi prefix nama proyek, misalnya `IRIS_KV_REST_API_URL`/`IRIS_KV_REST_API_TOKEN`; relay mendukung nama berprefix tersebut dan nama standar `UPSTASH_REDIS_REST_*` / `KV_REST_API_*`.
 
-Adapter Upstash hanya memakai perintah Redis dasar (`GET`, `SET`, `RPUSH`, `LPOP`, `LPOS`, `DEL`, `EVAL`, `PING`/`TTL`) dengan Lua script satu perintah per request, dan mematikan auto-pipelining agar konsumsi request Upstash minimal.
+Adapter Upstash hanya memakai perintah Redis dasar (`GET`, `SET`, `RPUSH`, `LPOP`, `DEL`, `EVAL`) dengan Lua script satu perintah per request, dan mematikan auto-pipelining agar konsumsi request Upstash minimal.
+
+### Berbagi database Upstash dengan project lain
+
+Relay ini aman memakai database Upstash yang sama dengan project lain (misalnya `multi-mcp-gateway`) **selama prefix key-nya berbeda**. Semua key Iris memakai prefix `IRIS_RELAY_KEY_PREFIX` (default `iris:relay:v1`), dan semua Lua script hanya menyentuh key berprefix tersebut.
+
+Namun free tier Upstash (sekitar 500.000 command/bulan, 250 MB, dan 10 GB bandwidth) dibagi bersama seluruh project di database tersebut. Perkiraan konsumsi Iris:
+
+- Idle poll 10 detik selama 24/7 ≈ **259.000 command/bulan** (belum termasuk polling saat aktif).
+- Active window 30 detik dengan poll 300 ms ≈ **100 command tambahan per tool call**.
+- Polling `takeResult` dari MCP caller menambah beberapa command lagi per panggilan.
+
+Jika harus berbagi database:
+
+- Buat database terpisah dulu bila akun/kuota Vercel memungkinkan.
+- Jika hanya bisa satu database, set `IRIS_RELAY_KEY_PREFIX` ke nilai unik yang tidak dipakai project lain, misalnya `iris:relay:prod`.
+- Pantau pemakaian command di dashboard Upstash dan jangan jalankan worker 24/7 jika tidak perlu.
+- Untuk menghemat kuota, worker dapat diatur lewat `IRIS_RELAY_IDLE_POLL_MS` (mis. `20000`) dan `IRIS_RELAY_ACTIVE_WINDOW_MS` (mis. `5000`) dengan konsekuensi latensi pengambilan job sedikit lebih lama.
 
 ## 2. Buat Token Kuat
 
@@ -87,12 +105,18 @@ npm test
 npx vercel --prod
 ```
 
-`vercel.json` mengatur `api/**/*.ts` dengan `maxDuration: 60` detik. Setelah deploy, cek health:
+`vercel.json` mengatur `api/**/*.ts` dengan `maxDuration: 60` detik. Semua import relatif antar-file TypeScript wajib memakai akhiran `.js` (mis. `../lib/api.js`) agar resolusi ESM Node di Vercel berhasil; tanpa itu Functions akan gagal dengan `FUNCTION_INVOCATION_FAILED` / `ERR_MODULE_NOT_FOUND`.
+
+Jika proyek Vercel memakai **Root Directory** `remote`, deploy lewat CLI dari root repo dengan `npx vercel deploy --prod --scope <team> --project <nama-proyek>`, bukan dari dalam folder `remote/` (CLI akan mencari `remote/remote`).
+
+Setelah deploy, cek health dan pastikan endpoint MCP tanpa token mengembalikan `401`, bukan `500`:
 
 ```powershell
 Invoke-RestMethod https://<project-anda>.vercel.app/api/health
-# { ok = True; service = iris-remote-mcp; version = 0.1.0 }
+# { ok = True; service = iris-remote-mcp; version = 0.2.0 }
 ```
+
+Jika health sudah `200` tetapi MCP mengembalikan `500` dengan body `{"error":"relay_misconfigured"}`, periksa nama environment variable Upstash (termasuk prefix proyek seperti `IRIS_KV_REST_API_URL`).
 
 ### Development lokal (opsional)
 
@@ -183,14 +207,16 @@ npm run test:e2e          # real Rust worker + 17 tools via HTTP relay
 npm run test:all
 ```
 
-- `tests/relay.test.ts`: auth/config, memory store, HTTP API, SSE, 17 tools, idempotensi, error/timeout, protokol MCP `2025-11-25` dan `2026-07-28`.
-- `tests/upstash.test.ts`: menjalankan Lua script produksi melalui `@upstash/redis` terhadap `redis-server` lokal lewat shim REST. Butuh `redis-server` di PATH atau `IRIS_TEST_REDIS_SERVER`; test di-skip bila tidak tersedia.
+- `tests/relay.test.ts`: auth/config, prefix Redis, kredensial Upstash berprefix `IRIS_`, memory store, HTTP API, SSE, 17 tools, idempotensi, error/timeout, protokol MCP `2025-11-25` dan `2026-07-28`.
+- `tests/upstash.test.ts`: menjalankan Lua script produksi melalui `@upstash/redis` terhadap `redis-server` lokal lewat shim REST, termasuk isolasi dua prefix dalam satu database. Butuh `redis-server` di PATH atau `IRIS_TEST_REDIS_SERVER`; test di-skip bila tidak tersedia.
 - `tests/e2e.test.ts`: menjalankan binary Rust `iris-bridge relay` sungguhan terhadap server HTTP lokal, lalu memanggil 17 tool (termasuk approval gate, memory, handoff, delegasi). Default binary `target/debug/iris-bridge.exe`; override dengan `IRIS_BRIDGE_BIN`. Test di-skip bila binary belum dibuild.
+
+Total saat ini: 16 test relay/Upstash + 1 E2E worker Rust.
 
 ## Batasan Saat Ini
 
 - Hanya static bearer token; belum ada OAuth/consent screen untuk connector yang mewajibkannya.
 - Belum ada rate limiting aplikasi; andalkan token acak kuat, kuota Vercel/Upstash, dan rotasi token.
-- Adapter Upstash sudah diuji terhadap Redis lokal via shim REST, tetapi deployment live di akun Vercel + Upstash pengguna belum dijalankan dari repo ini.
+- Adapter Upstash diuji terhadap Redis lokal via shim REST dan deployment production di Vercel (health 200, auth 401 tanpa token). E2E dengan worker sungguhan tetap perlu dijalankan setelah token dan worker lokal dikonfigurasi.
 - Payload job/result melewati Upstash Redis untuk sementara (TTL pendek); tidak ada enkripsi end-to-end tambahan di atas TLS/at-rest Upstash.
 - Tidak ada progress streaming per-tool; satu panggilan MCP menunggu satu hasil terstruktur.

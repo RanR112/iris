@@ -48,8 +48,9 @@ if (-not $SkipBuild) {
 }
 
 $releaseDir = (Resolve-Path (Join-Path $root "target\release")).Path
-$desktop = Join-Path $releaseDir "iris-desktop.exe"
+$desktop = Join-Path $releaseDir "Iris.exe"
 $bridge = Join-Path $releaseDir "iris-bridge.exe"
+$icon = (Resolve-Path (Join-Path $root "resources\icons\iris.ico")).Path
 foreach ($bin in @($desktop, $bridge)) {
     if (-not (Test-Path $bin)) { throw "Binary belum ada: $bin (jalankan tanpa -SkipBuild)" }
 }
@@ -83,7 +84,7 @@ if ($wixCmd) {
 if ($msi -and (Test-Path $msi)) { Remove-Item $msi -Force }
 
 $wxs = Join-Path $root "installer\Iris.wxs"
-& $wixExe build $wxs -arch x64 -d "Version=$version" -d "ReleaseDir=$releaseDir" -o $msi
+& $wixExe build $wxs -arch x64 -d "Version=$version" -d "ReleaseDir=$releaseDir" -d "IconPath=$icon" -o $msi
 if ($LASTEXITCODE -ne 0) { throw "wix build gagal" }
 
 Invoke-Sign $msi
@@ -95,7 +96,7 @@ if (Test-Path $portableZip) { Remove-Item $portableZip -Force }
 $staging = Join-Path ([System.IO.Path]::GetTempPath()) ("iris-portable-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 try {
-    Copy-Item $desktop (Join-Path $staging "iris-desktop.exe")
+    Copy-Item $desktop (Join-Path $staging "Iris.exe")
     Copy-Item $bridge (Join-Path $staging "iris-bridge.exe")
     $portableReadme = Join-Path $root "installer\PORTABLE_README.txt"
     if (Test-Path $portableReadme) {

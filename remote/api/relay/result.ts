@@ -1,4 +1,4 @@
-import { handleRelayResult } from "../../lib/api";
-import { vercelRoute } from "../../lib/vercel";
+import { handleRelayResult } from "../../lib/api.js";
+import { vercelRoute } from "../../lib/vercel.js";
 
 export default vercelRoute(handleRelayResult);

@@ -150,7 +150,7 @@ export class MemoryRelayStore implements RelayStore {
 // Upstash Redis adapter
 // ---------------------------------------------------------------------------
 
-const KEY_PREFIX = "iris:relay:v1";
+export const DEFAULT_KEY_PREFIX = "iris:relay:v1";
 const REQUEST_TTL_SEC = 180;
 const RESULT_TTL_SEC = 180;
 
@@ -232,7 +232,7 @@ export class UpstashRelayStore implements RelayStore {
 
   constructor(
     private readonly redis: Redis,
-    private readonly prefix = KEY_PREFIX,
+    private readonly prefix = DEFAULT_KEY_PREFIX,
   ) {}
 
   async enqueue(

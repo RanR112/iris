@@ -3,8 +3,8 @@ Iris — Universal AI Harness (Portable, Windows x64)
 
 Cara menjalankan:
 1. Ekstrak seluruh isi file ZIP ini ke satu folder, misalnya C:\Tools\Iris.
-2. Jalankan iris-desktop.exe.
-3. Biarkan iris-bridge.exe berada di folder yang sama dengan iris-desktop.exe agar
+2. Jalankan Iris.exe (langsung membuka aplikasi tanpa jendela terminal).
+3. Biarkan iris-bridge.exe berada di folder yang sama dengan Iris.exe agar
    fitur MCP, daemon, dan autostart bridge dapat ditemukan oleh aplikasi.
 
 Tidak perlu instalasi atau hak administrator. Semua data pengguna disimpan di:

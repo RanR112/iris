@@ -66,8 +66,8 @@ Iris Desktop memiliki view **Chat**, **Tools**, **Memori** (memory manager + tau
 | `iris-platform` | Windows named pipe server/client (`\\.\pipe\<name>`), registry autostart `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IrisBridge`, dan `CredentialStore` (Windows Credential Manager via `keyring`) termasuk entri `relay:worker_token`. |
 | `iris-bridge` | Binary CLI: `mcp`, `daemon`/`run`, `relay [url]` (worker polling keluar ke Vercel; `relay store-token` / `relay clear-token`), `autostart enable|disable|status`. |
 | `remote/` (Node/TS) | Aplikasi Vercel remote MCP relay: `/api/mcp` (Streamable HTTP, `mcp-handler`), `/api/relay/poll`, `/api/relay/result`, `/api/health`; antrean Upstash Redis atau memory store untuk test; lihat `remote/README.md`. |
-| `iris-ui` | Komponen egui: tema gelap, layout sidebar/topbar/chat/tools/memory/search/settings, modal approval, polling background, system tray. |
-| `iris-desktop` | Launcher eframe (`iris-desktop.exe`). |
+| `iris-ui` | Komponen egui: tema gelap, layout sidebar/topbar/chat/tools/memory/search/settings, modal approval, polling background, system tray, aset logo (`brand.rs`). |
+| `iris-desktop` | Aplikasi eframe (`Iris.exe`, Windows GUI subsystem, icon/metadata resource). |
 | `scripts/package.ps1` + `installer/Iris.wxs` | Build release + WiX MSI per-user ke `%LOCALAPPDATA%\Programs\Iris`, shortcut Start Menu, signing opsional. |
 
 ## Alur Chat
@@ -177,8 +177,9 @@ SQLite dibuka dengan WAL dan busy timeout sehingga MCP, Bridge, dan Desktop bisa
 
 ## System Tray & Packaging
 
-- `iris-ui` membuat tray icon (`tray-icon` 0.28, default-features off) di main thread eframe dengan menu **Tampilkan Iris**, **Percakapan Baru**, **Keluar**; event handler tray memanggil `ctx.request_repaint()`, `poll_tray` memproses `MenuEvent`/`TrayIconEvent` dan mengirim `ViewportCommand` (Visible/Minimized/Focus/Close).
-- `installer/Iris.wxs` (WiX v4+ schema, diuji dengan WiX 5.0.2) membuat MSI per-user `Scope="perUser"` dengan `INSTALLFOLDER = %LOCALAPPDATA%\Programs\Iris`, file `iris-desktop.exe` + `iris-bridge.exe`, shortcut Start Menu, dan `MajorUpgrade`. Data di `%APPDATA%\Iris` tidak disentuh.
+- `iris-ui` membuat tray icon (`tray-icon` 0.28, default-features off) di main thread eframe dengan menu **Tampilkan Iris**, **Percakapan Baru**, **Keluar**; icon tray, logo sidebar/welcome, dan window icon berasal dari `resources/icons/iris-logo.png` yang di-embed lewat `brand.rs`. Event handler tray memanggil `ctx.request_repaint()`, `poll_tray` memproses `MenuEvent`/`TrayIconEvent` dan mengirim `ViewportCommand` (Visible/Minimized/Focus/Close).
+- `iris-desktop` dikompilasi sebagai `Iris.exe` dengan `windows_subsystem = "windows"` pada release build; `build.rs` (winresource) menanamkan `resources/icons/iris.ico` serta metadata `ProductName=Iris`, `FileDescription`, `OriginalFilename=Iris.exe`, dan versi file. Error startup ditampilkan lewat MessageBox.
+- `installer/Iris.wxs` (WiX v4+ schema, diuji dengan WiX 5.0.2) membuat MSI per-user `Scope="perUser"` dengan `INSTALLFOLDER = %LOCALAPPDATA%\Programs\Iris`, file `Iris.exe` + `iris-bridge.exe`, shortcut Start Menu bericon Iris, `ARPPRODUCTICON`, dan `MajorUpgrade`. Data di `%APPDATA%\Iris` tidak disentuh.
 - `scripts/package.ps1` menjalankan release build (opsional `-SkipBuild`), memanggil `wix build`, dan mendukung signing Authenticode binary + MSI via `signtool` (`-Sign -CertificateThumbprint ...` / env `IRIS_SIGN_CERT_THUMBPRINT`).
 
 ## Konkurensi di UI

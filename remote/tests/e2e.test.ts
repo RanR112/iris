@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createFetchRouter } from "../lib/api";
-import type { RelayRuntime } from "../lib/config";
-import { MemoryRelayStore } from "../lib/store";
-import { McpHttpClient, sleep, type CallToolResultShape } from "./helpers";
+import { createFetchRouter } from "../lib/api.js";
+import type { RelayRuntime } from "../lib/config.js";
+import { MemoryRelayStore } from "../lib/store.js";
+import { McpHttpClient, sleep, type CallToolResultShape } from "./helpers.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const remoteDir = resolve(here, "..");
@@ -159,7 +159,7 @@ test(
       assert.equal(initialized.protocolVersion, "2025-11-25");
       assert.deepEqual(initialized.serverInfo, {
         name: "iris-remote-mcp",
-        version: "0.1.0",
+        version: "0.2.0",
       });
 
       const tools = await client.listTools();

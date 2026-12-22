@@ -12,7 +12,7 @@ use iris_core::{
 };
 use tray_icon::TrayIcon;
 
-use crate::theme;
+use crate::{brand, theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -38,6 +38,7 @@ impl View {
 pub struct IrisApp {
     core: IrisCore,
     runtime: tokio::runtime::Runtime,
+    logo: egui::TextureHandle,
     conversations: Vec<Conversation>,
     active_id: Option<String>,
     shared_id: Option<String>,
@@ -100,6 +101,7 @@ pub struct IrisApp {
 impl IrisApp {
     pub fn new(core: IrisCore, ctx: &egui::Context) -> Self {
         theme::configure(ctx);
+        let logo = brand::load_logo_texture(ctx);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("iris-ui-worker")
@@ -123,6 +125,7 @@ impl IrisApp {
         let mut app = Self {
             core,
             runtime,
+            logo,
             conversations: Vec::new(),
             active_id: None,
             shared_id: None,
@@ -638,16 +641,26 @@ impl IrisApp {
 
     fn sidebar_main(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Iris").size(24.0).strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("v0.1").small().color(theme::MUTED));
+            ui.add(
+                egui::Image::new((self.logo.id(), egui::vec2(48.0, 48.0)))
+                    .maintain_aspect_ratio(true),
+            );
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(brand::APP_NAME).size(24.0).strong());
+                    ui.label(
+                        RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .small()
+                            .color(theme::MUTED),
+                    );
+                });
+                ui.label(
+                    RichText::new(brand::APP_TAGLINE)
+                        .small()
+                        .color(theme::MUTED),
+                );
             });
         });
-        ui.label(
-            RichText::new("Universal AI Harness")
-                .small()
-                .color(theme::MUTED),
-        );
         ui.add_space(10.0);
         let new_clicked = ui
             .add_sized(
@@ -1027,8 +1040,18 @@ impl IrisApp {
                 let messages = self.messages.clone();
                 if active.is_none() || messages.is_empty() {
                     ui.vertical_centered(|ui| {
-                        ui.add_space(ui.available_height() * 0.18);
-                        ui.label(RichText::new("Iris").size(34.0).strong().color(theme::TEXT));
+                        ui.add_space(ui.available_height() * 0.13);
+                        ui.add(
+                            egui::Image::new((self.logo.id(), egui::vec2(124.0, 124.0)))
+                                .maintain_aspect_ratio(true),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(brand::APP_NAME)
+                                .size(34.0)
+                                .strong()
+                                .color(theme::TEXT),
+                        );
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("Satu ruang kerja untuk banyak AI agent")
@@ -2284,33 +2307,6 @@ fn focus_main_window(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }
 
-fn tray_icon_rgba() -> Vec<u8> {
-    let size = 32usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - 15.5;
-            let dy = y as f32 - 15.5;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let (r, g, b, a) = if dist > 14.5 {
-                (0, 0, 0, 0)
-            } else if dist > 11.5 {
-                (96, 165, 250, 255)
-            } else if dist > 4.5 {
-                (24, 32, 48, 255)
-            } else {
-                (56, 189, 248, 255)
-            };
-            let idx = (y * size + x) * 4;
-            rgba[idx] = r;
-            rgba[idx + 1] = g;
-            rgba[idx + 2] = b;
-            rgba[idx + 3] = a;
-        }
-    }
-    rgba
-}
-
 fn build_tray_icon(ctx: &egui::Context) -> Option<TrayIcon> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{TrayIconBuilder, TrayIconEvent};
@@ -2328,7 +2324,7 @@ fn build_tray_icon(ctx: &egui::Context) -> Option<TrayIcon> {
     let repaint_ctx = ctx.clone();
     TrayIconEvent::set_event_handler(Some(move |_| repaint_ctx.request_repaint()));
 
-    let icon = tray_icon::Icon::from_rgba(tray_icon_rgba(), 32, 32).ok()?;
+    let icon = tray_icon::Icon::from_rgba(brand::icon_rgba(32), 32, 32).ok()?;
     TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_icon(icon)

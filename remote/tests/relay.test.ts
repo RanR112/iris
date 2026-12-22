@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { createFetchRouter } from "../lib/api";
-import { extractBearerToken, isAuthorized, tokensMatch } from "../lib/auth";
-import type { RelayRuntime } from "../lib/config";
-import { loadRelayConfig } from "../lib/config";
-import { callLocalTool } from "../lib/relay";
-import { MemoryRelayStore, relayTtls, type RelayJob } from "../lib/store";
-import { irisToolNames } from "../lib/tools";
-import { McpHttpClient, readMcpMessages, routerFetch, sleep } from "./helpers";
+import { createFetchRouter } from "../lib/api.js";
+import { extractBearerToken, isAuthorized, tokensMatch } from "../lib/auth.js";
+import type { RelayRuntime } from "../lib/config.js";
+import { createRelayStore, loadRelayConfig, loadRelayKeyPrefix } from "../lib/config.js";
+import { callLocalTool } from "../lib/relay.js";
+import { MemoryRelayStore, relayTtls, type RelayJob } from "../lib/store.js";
+import { irisToolNames } from "../lib/tools.js";
+import { McpHttpClient, readMcpMessages, routerFetch, sleep } from "./helpers.js";
 
 const MCP_TOKEN = "test-mcp-token-0123456789abcdef";
 const WORKER_TOKEN = "test-worker-token-0123456789abcdef";
@@ -99,6 +99,33 @@ describe("relay auth and config", () => {
         MCP_TOKEN,
       ),
       true,
+    );
+  });
+
+  test("key prefix defaults and validation support shared Upstash databases", () => {
+    assert.equal(loadRelayKeyPrefix({}), "iris:relay:v1");
+    assert.equal(
+      loadRelayKeyPrefix({ IRIS_RELAY_KEY_PREFIX: "  iris:shared:gateway  " }),
+      "iris:shared:gateway",
+    );
+    for (const invalid of ["bad prefix", "iris:", ":iris", "iris::relay", "x".repeat(97), "a/b"]) {
+      assert.throws(
+        () => loadRelayKeyPrefix({ IRIS_RELAY_KEY_PREFIX: invalid }),
+        /IRIS_RELAY_KEY_PREFIX/,
+      );
+    }
+  });
+
+  test("Upstash store accepts IRIS_-prefixed Vercel Marketplace credentials", () => {
+    const store = createRelayStore({
+      IRIS_KV_REST_API_URL: "https://example.upstash.io",
+      IRIS_KV_REST_API_TOKEN: "test-upstash-token",
+      IRIS_RELAY_KEY_PREFIX: "iris:test:prefix",
+    });
+    assert.equal(store.kind, "upstash");
+    assert.throws(
+      () => createRelayStore({ IRIS_KV_REST_API_URL: "https://example.upstash.io" }),
+      /missing Upstash Redis REST credentials/,
     );
   });
 
@@ -255,7 +282,7 @@ describe("HTTP API", () => {
     assert.deepEqual(await health.json(), {
       ok: true,
       service: "iris-remote-mcp",
-      version: "0.1.0",
+      version: "0.2.0",
     });
     const healthPost = await router(
       new Request("http://localhost/api/health", { method: "POST" }),
@@ -359,7 +386,7 @@ describe("HTTP API", () => {
 
     const init = await client.initialize();
     assert.equal(init.protocolVersion, "2025-11-25");
-    assert.deepEqual(init.serverInfo, { name: "iris-remote-mcp", version: "0.1.0" });
+    assert.deepEqual(init.serverInfo, { name: "iris-remote-mcp", version: "0.2.0" });
 
     const tools = await client.listTools();
     assert.deepEqual(

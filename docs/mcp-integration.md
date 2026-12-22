@@ -117,7 +117,7 @@ Detail perilaku:
 - Job yang diklaim tetapi tidak dikonfirmasi dalam 30 detik kembali ke antrean. Worker menyimpan cache 256 hasil terakhir di memori agar klaim ulang tidak mengeksekusi ulang tool.
 - Worker polling adaptif: idle 10 detik, aktif 300 ms selama 30 detik setelah aktivitas (dapat diatur lewat env; lihat `remote/README.md`).
 - Endpoint worker memvalidasi body (maks 512 KiB; error tool dipotong maks 8000 karakter di gateway dan 4000 di worker).
-- `IRIS_RELAY_STORE=memory` hanya untuk test/local non-produksi dan ditolak saat `VERCEL_ENV=production`. Produksi memakai Upstash Redis REST (`UPSTASH_REDIS_REST_*` atau fallback `KV_REST_API_*`) dengan Lua script satu perintah per request.
+- `IRIS_RELAY_STORE=memory` hanya untuk test/local non-produksi dan ditolak saat `VERCEL_ENV=production`. Produksi memakai Upstash Redis REST (`IRIS_KV_REST_API_*` dari integrasi Vercel berprefix `IRIS_`, atau fallback `UPSTASH_REDIS_REST_*` / `KV_REST_API_*`) dengan Lua script satu perintah per request. Prefix key dapat diatur lewat `IRIS_RELAY_KEY_PREFIX` (default `iris:relay:v1`) agar aman berbagi database Upstash dengan project lain.
 - Token MCP dan worker berbeda, minimal 16 karakter, dibandingkan constant-time (SHA-256 + `timingSafeEqual`); token worker lokal disimpan di Windows Credential Manager (`Iris` / `relay:worker_token`) lewat `iris-bridge relay store-token` atau env `IRIS_RELAY_WORKER_TOKEN`.
 - Worker hanya menerima URL `http://`/`https://` (produksi wajib HTTPS) tanpa kredensial, query, atau fragment.
 

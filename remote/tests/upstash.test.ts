@@ -5,8 +5,8 @@ import { createServer, type Server } from "node:http";
 import net from "node:net";
 import { test } from "node:test";
 import { Redis } from "@upstash/redis";
-import { UpstashRelayStore } from "../lib/store";
-import { sleep } from "./helpers";
+import { UpstashRelayStore } from "../lib/store.js";
+import { sleep } from "./helpers.js";
 
 /**
  * Production uses Upstash Redis over HTTP. This test runs the same Lua scripts
@@ -250,6 +250,32 @@ test(
         "ok",
       );
 
+      // A second prefix in the same Redis database is fully isolated.
+      const otherStore = new UpstashRelayStore(redis, `${prefix}:other`);
+      assert.equal(
+        await otherStore.enqueue(job, { requestTtlSec: 180, workerTtlMs: 60_000 }, 1100),
+        "offline",
+      );
+      assert.equal(
+        await otherStore.claim({ claimMs: 30_000, workerTtlMs: 60_000 }, 1100),
+        null,
+      );
+      assert.deepEqual(
+        await store.claim({ claimMs: 30_000, workerTtlMs: 60_000 }, 1200),
+        job,
+      );
+      assert.equal(
+        await store.claim({ claimMs: 30_000, workerTtlMs: 60_000 }, 1200),
+        null,
+      );
+      await store.complete(job.id, { ok: true, result: { isolated: false } }, 60);
+      await store.takeResult(job.id);
+
+      // Put the job back for the main flow below.
+      assert.equal(
+        await store.enqueue(job, { requestTtlSec: 180, workerTtlMs: 60_000 }, 1100),
+        "ok",
+      );
       const claimed = await store.claim({ claimMs: 30_000, workerTtlMs: 60_000 }, 1200);
       assert.deepEqual(claimed, job);
       assert.equal(
