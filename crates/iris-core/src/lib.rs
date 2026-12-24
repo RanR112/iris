@@ -280,6 +280,17 @@ impl IrisCore {
         self.conversations.messages(conversation_id, limit)
     }
 
+    pub fn messages_window(
+        &self,
+        conversation_id: &str,
+        limit: usize,
+        offset: usize,
+        from_start: bool,
+    ) -> Result<(Vec<Message>, usize)> {
+        self.conversations
+            .messages_window(conversation_id, limit, offset, from_start)
+    }
+
     pub fn append_message(&self, new: NewMessage<'_>) -> Result<(Message, bool)> {
         self.conversations.append_message(new)
     }
@@ -785,10 +796,10 @@ impl IrisCore {
             }
         }
 
-        let mut request = self.context_builder.build_request(
-            conversation_id,
-            self.tools.permissions().primary_root().map(PathBuf::from),
-        )?;
+        let workspace_roots = self.tools.permissions().workspace_roots().to_vec();
+        let mut request = self
+            .context_builder
+            .build_request(conversation_id, &workspace_roots)?;
         request.model = model;
 
         let response = provider.send(request).await?;
@@ -1056,6 +1067,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(core.data_dir());
     }
 
+    #[test]
+    fn messages_window_pages_from_start_and_end_with_total() {
+        let core = open_core();
+        let conv = core.create_conversation("Window", "harness").unwrap();
+        for i in 1..=7 {
+            let content = format!("pesan-{i}");
+            let key = format!("window-{i}");
+            core.append_message(iris_orchestrator::NewMessage {
+                conversation_id: &conv.id,
+                role: Role::User,
+                content: &content,
+                provider: None,
+                account_id: None,
+                source: "test",
+                idempotency_key: Some(&key),
+            })
+            .unwrap();
+        }
+        let contents = |messages: Vec<Message>| -> Vec<String> {
+            messages.into_iter().map(|m| m.content).collect()
+        };
+
+        let (head, total) = core.messages_window(&conv.id, 3, 0, true).unwrap();
+        assert_eq!(total, 7);
+        assert_eq!(contents(head), ["pesan-1", "pesan-2", "pesan-3"]);
+
+        let (tail, total) = core.messages_window(&conv.id, 2, 0, false).unwrap();
+        assert_eq!(total, 7);
+        assert_eq!(contents(tail), ["pesan-6", "pesan-7"]);
+
+        let (middle, total) = core.messages_window(&conv.id, 2, 2, false).unwrap();
+        assert_eq!(total, 7);
+        assert_eq!(contents(middle), ["pesan-4", "pesan-5"]);
+
+        let (end, total) = core.messages_window(&conv.id, 5, 5, true).unwrap();
+        assert_eq!(total, 7);
+        assert_eq!(contents(end), ["pesan-6", "pesan-7"]);
+
+        let (beyond, total) = core.messages_window(&conv.id, 3, 99, true).unwrap();
+        assert_eq!(total, 7);
+        assert!(beyond.is_empty());
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[tokio::test]
+    async fn multi_root_workspace_is_prompted_and_executable() {
+        let paths = temp_paths();
+        let mut config = iris_common::default_config(&paths);
+        let second = paths.data_dir.join("coding");
+        config
+            .workspace
+            .roots
+            .push(second.to_string_lossy().to_string());
+        config.providers.openai_api_key_env =
+            format!("IRIS_TEST_UNSET_OPENAI_{}", iris_common::new_id("e"));
+        config.providers.gemini_api_key_env =
+            format!("IRIS_TEST_UNSET_GEMINI_{}", iris_common::new_id("e"));
+        let core = IrisCore::open_with_config_and_credentials(
+            paths,
+            config,
+            Arc::new(InMemoryCredentialStore::default()),
+        )
+        .unwrap();
+        let conv = core.create_conversation("Multi root", "harness").unwrap();
+        let request = core
+            .context_builder
+            .build_request(&conv.id, &core.workspace_roots())
+            .unwrap();
+        let prompt = request.system_prompt.unwrap_or_default();
+        assert!(prompt.contains("Allowed workspace roots"));
+        assert!(prompt.contains(&second.to_string_lossy().to_string()));
+        assert_eq!(request.workspace_roots.len(), 2);
+
+        let file = second.join("hello.txt");
+        std::fs::write(&file, "dari root kedua").unwrap();
+        let read = core
+            .request_tool_execution(
+                None,
+                None,
+                "fs.read_file",
+                &json!({ "path": file.to_string_lossy() }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read.status, "success");
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
     #[tokio::test]
     async fn tool_policy_allows_reads_and_queues_approval_for_writes() {
         let core = open_core();
@@ -1265,7 +1364,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let request = core.context_builder.build_request(&conv.id, None).unwrap();
+        let request = core.context_builder.build_request(&conv.id, &[]).unwrap();
         assert!(request.messages.len() < 12, "history was not trimmed");
         assert!(request.messages.len() >= 2);
         let prompt = request.system_prompt.clone().unwrap_or_default();

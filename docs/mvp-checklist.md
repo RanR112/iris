@@ -44,7 +44,7 @@ Cakupan test Rust:
 - [ ] Pilih provider **Auto (routing cerdas)** di topbar; pada percakapan berisi pesan, ganti ke provider `ready` lain → notice handoff muncul dan preferensi tersimpan.
 - [ ] Di **Pengaturan → Browser & Desktop Automation**, isi allowlist domain/app (satu per baris) dan simpan; di tab **Tools** jalankan `browser.navigate` ke URL diizinkan → modal approval muncul; setujui → screenshot tersimpan di `.iris\artifacts\`. Jalankan `desktop.list_windows`/`desktop.screenshot` → approval yang sama.
 - [ ] Klik tray icon → menu Tampilkan Iris / Percakapan Baru / Keluar berfungsi.
-- [ ] Install `dist\Iris-0.2.0-x64.msi`, jalankan `Iris.exe` dari Start Menu, lalu uninstall; data di `%APPDATA%\Iris` tetap ada.
+- [ ] Install `dist\Iris-0.3.0-x64.msi`, jalankan `Iris.exe` dari Start Menu, lalu uninstall; data di `%APPDATA%\Iris` tetap ada.
 
 ## Kriteria MVP dari Rancangan
 
@@ -69,4 +69,5 @@ Cakupan test Rust:
 | Login akun web/OAuth di dalam Iris | Belum | akun resmi memakai login CLI (OpenCode/Codex) atau API key di Credential Manager |
 | System tray | Selesai | `tray-icon` di `iris-ui`, menu Tampilkan/Percakapan Baru/Keluar |
 | Branding & logo | Selesai (v0.2.0) | `resources/icons/iris-logo.png` + `iris.ico`; UI/sidebar/welcome, tray, window/taskbar, resource exe, MSI/shortcut/ARP |
+| Redesign UI Iris Bloom | Selesai (v0.3.0) | `theme.rs`/`widgets.rs`/`icons.rs` + view chat/tools/memory/search/settings/approval; modal argumen lengkap scrollable; permission segmented & toggle autostart |
 | Installer & code signing | MSI selesai; signing pipeline siap | `installer/Iris.wxs` + `scripts/package.ps1` (WiX 5), `-Sign` butuh sertifikat penerbit; MSIX/auto-update belum |

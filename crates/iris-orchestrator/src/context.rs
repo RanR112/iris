@@ -54,7 +54,7 @@ impl ContextBuilder {
     pub fn build_request(
         &self,
         conversation_id: &str,
-        workspace: Option<std::path::PathBuf>,
+        workspaces: &[std::path::PathBuf],
     ) -> Result<ProviderRequest> {
         let conversation = self.db.require_conversation(conversation_id)?;
         let all_messages: Vec<Message> = self
@@ -73,8 +73,7 @@ impl ContextBuilder {
             last_user
         );
         let memory = self.relevant_memory(conversation_id, &query)?;
-        let mut system_prompt =
-            render_system_prompt(&conversation, memory.as_slice(), workspace.as_deref());
+        let mut system_prompt = render_system_prompt(&conversation, memory.as_slice(), workspaces);
 
         // History control: messages arrive chronologically; walk backwards so
         // the newest messages always survive. The newest `keep_recent` messages
@@ -129,7 +128,8 @@ impl ContextBuilder {
             messages: chat_messages,
             model: None,
             system_prompt: Some(system_prompt),
-            workspace,
+            workspace: workspaces.first().cloned(),
+            workspace_roots: workspaces.to_vec(),
         })
     }
 }
@@ -137,7 +137,7 @@ impl ContextBuilder {
 fn render_system_prompt(
     conversation: &iris_common::Conversation,
     memory: &[MemoryItem],
-    workspace: Option<&std::path::Path>,
+    workspaces: &[std::path::PathBuf],
 ) -> String {
     let mut prompt = String::new();
     prompt.push_str("You are participating in an Iris shared conversation.\n");
@@ -151,8 +151,15 @@ fn render_system_prompt(
     {
         prompt.push_str(&format!("Summary: {summary}\n"));
     }
-    if let Some(ws) = workspace {
-        prompt.push_str(&format!("Workspace: {}\n", ws.display()));
+    if workspaces.len() == 1 {
+        prompt.push_str(&format!("Workspace: {}\n", workspaces[0].display()));
+    } else if !workspaces.is_empty() {
+        prompt.push_str(
+            "Allowed workspace roots (relative paths resolve against the first; use absolute paths for other roots):\n",
+        );
+        for workspace in workspaces {
+            prompt.push_str(&format!("- {}\n", workspace.display()));
+        }
     }
     if !memory.is_empty() {
         prompt.push_str("\nRelevant shared memory:\n");

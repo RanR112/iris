@@ -130,6 +130,20 @@ impl ConversationService {
         Ok(self.db.list_messages(conversation_id, limit)?)
     }
 
+    /// Return a chronological page of messages and the total count.
+    pub fn messages_window(
+        &self,
+        conversation_id: &str,
+        limit: usize,
+        offset: usize,
+        from_start: bool,
+    ) -> Result<(Vec<Message>, usize)> {
+        self.db.require_conversation(conversation_id)?;
+        Ok(self
+            .db
+            .list_messages_window(conversation_id, limit, offset, from_start)?)
+    }
+
     pub fn link_conversation(
         &self,
         conversation_id: &str,

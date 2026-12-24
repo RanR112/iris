@@ -2,14 +2,15 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, ScrollArea, Stroke};
+use egui::Margin;
 use iris_common::{
     Approval, Conversation, ConversationLink, IrisConfig, MemoryItem, MemoryScope, Message,
-    PermissionAction, ProviderDescriptor, Role, ToolExecution,
+    ProviderDescriptor, ToolExecution,
 };
 use iris_core::{
     IrisCore, ProviderReport, SearchHit, SendMessageOutcome, ToolInfo, ToolRequestResult,
 };
+use iris_platform::CredentialStore;
 use tray_icon::TrayIcon;
 
 use crate::{brand, theme};
@@ -34,6 +35,15 @@ impl View {
         }
     }
 }
+
+mod approval;
+mod chat;
+mod memory;
+mod search;
+mod settings;
+mod sidebar;
+mod tools;
+mod topbar;
 
 pub struct IrisApp {
     core: IrisCore,
@@ -91,6 +101,7 @@ pub struct IrisApp {
     bridge_online: bool,
     bridge_detail: String,
     bridge_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    bridge_action_rx: Option<Receiver<Result<String, String>>>,
     last_bridge_check: Instant,
     last_event_poll: Instant,
 
@@ -170,12 +181,19 @@ impl IrisApp {
             bridge_online: false,
             bridge_detail: "Belum dicek".to_string(),
             bridge_rx: None,
+            bridge_action_rx: None,
             last_bridge_check: Instant::now() - Duration::from_secs(10),
             last_event_poll: Instant::now() - Duration::from_secs(10),
             scroll_to_bottom: false,
             last_message_count: 0,
         };
         let _ = app.core.recover_events();
+        let bridge_pipe = app.core.config().bridge.pipe_name.clone();
+        let relay_url = relay_url_from_config(&app.core.config().bridge);
+        app.runtime.spawn(async move {
+            ensure_bridge_daemon(bridge_pipe).await;
+            ensure_relay_worker(relay_url).await;
+        });
         app.refresh();
         app
     }
@@ -389,6 +407,17 @@ impl IrisApp {
         });
     }
 
+    fn start_bridge_restart(&mut self, pipe_name: String, relay_url: String) {
+        let (tx, rx) = mpsc::channel();
+        self.bridge_action_rx = Some(rx);
+        self.bridge_online = false;
+        self.bridge_detail = "Restarting Iris Bridge...".to_string();
+        self.runtime.spawn(async move {
+            let result = restart_bridge_services(pipe_name, relay_url).await;
+            let _ = tx.send(result);
+        });
+    }
+
     fn save_settings(&mut self) {
         let mut config = self.settings.clone();
         let roots: Vec<String> = self
@@ -423,7 +452,10 @@ impl IrisApp {
                 self.roots_text = self.settings.workspace.roots.join("\n");
                 self.browser_domains_text = self.settings.browser.allowed_domains.join("\n");
                 self.desktop_apps_text = self.settings.desktop.allowed_apps.join("\n");
-                self.set_notice("Konfigurasi disimpan dan diterapkan.");
+                let relay_url = relay_url_from_config(&self.settings.bridge);
+                let pipe_name = self.settings.bridge.pipe_name.clone();
+                self.start_bridge_restart(pipe_name, relay_url);
+                self.set_notice("Konfigurasi disimpan; Iris Bridge direstart.");
                 self.refresh();
             }
             Err(e) => self.set_error(e),
@@ -515,6 +547,21 @@ impl IrisApp {
                 }
                 Err(TryRecvError::Empty) => self.tool_rx = Some(rx),
                 Err(TryRecvError::Disconnected) => self.tool_busy = None,
+            }
+        }
+
+        if let Some(rx) = self.bridge_action_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok(message)) => {
+                    self.set_notice(message);
+                    self.last_bridge_check = Instant::now() - Duration::from_secs(10);
+                }
+                Ok(Err(e)) => {
+                    self.set_error(e);
+                    self.last_bridge_check = Instant::now() - Duration::from_secs(10);
+                }
+                Err(TryRecvError::Empty) => self.bridge_action_rx = Some(rx),
+                Err(TryRecvError::Disconnected) => {}
             }
         }
 
@@ -621,927 +668,6 @@ impl IrisApp {
     // Rendering
     // -----------------------------------------------------------------------
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("sidebar_bottom")
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::SIDEBAR_BG)
-                    .inner_margin(Margin::same(0)),
-            )
-            .show(ui, |ui| self.sidebar_status(ui));
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::SIDEBAR_BG)
-                    .inner_margin(Margin::same(0)),
-            )
-            .show(ui, |ui| self.sidebar_main(ui));
-    }
-
-    fn sidebar_main(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::Image::new((self.logo.id(), egui::vec2(48.0, 48.0)))
-                    .maintain_aspect_ratio(true),
-            );
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(brand::APP_NAME).size(24.0).strong());
-                    ui.label(
-                        RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                            .small()
-                            .color(theme::MUTED),
-                    );
-                });
-                ui.label(
-                    RichText::new(brand::APP_TAGLINE)
-                        .small()
-                        .color(theme::MUTED),
-                );
-            });
-        });
-        ui.add_space(10.0);
-        let new_clicked = ui
-            .add_sized(
-                [ui.available_width(), 36.0],
-                egui::Button::new(RichText::new("+  Percakapan Baru").strong())
-                    .fill(theme::ACCENT_SOFT)
-                    .stroke(Stroke::new(1.0, theme::ACCENT)),
-            )
-            .clicked();
-        if new_clicked {
-            self.new_chat();
-        }
-        ui.add_space(6.0);
-        let mut chosen_view = None;
-        ui.horizontal_wrapped(|ui| {
-            for view in [
-                View::Chat,
-                View::Tools,
-                View::Memory,
-                View::Search,
-                View::Settings,
-            ] {
-                if ui
-                    .selectable_label(self.view == view, view.label())
-                    .clicked()
-                {
-                    chosen_view = Some(view);
-                }
-            }
-        });
-        if let Some(view) = chosen_view {
-            self.view = view;
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("PERCAKAPAN")
-                .small()
-                .strong()
-                .color(theme::MUTED),
-        );
-        let conversations = self.conversations.clone();
-        let active_id = self.active_id.clone();
-        let shared_id = self.shared_id.clone();
-        let mut clicked: Option<String> = None;
-        let mut toggle: Option<String> = None;
-        ScrollArea::vertical()
-            .id_salt("conversation_list")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if conversations.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Belum ada percakapan. Mulai dengan percakapan baru.")
-                            .color(theme::MUTED)
-                            .small(),
-                    );
-                }
-                for conv in &conversations {
-                    let is_active = active_id.as_deref() == Some(conv.id.as_str());
-                    let is_shared = shared_id.as_deref() == Some(conv.id.as_str());
-                    let frame = egui::Frame::new()
-                        .fill(if is_active {
-                            theme::SURFACE_ALT
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::symmetric(8, 6));
-                    frame.show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let title = truncate_chars(&conv.title, 26);
-                            let label = egui::Label::new(
-                                RichText::new(title)
-                                    .color(if is_active { theme::TEXT } else { theme::MUTED })
-                                    .strong(),
-                            )
-                            .sense(egui::Sense::click());
-                            if ui.add(label).on_hover_text(&conv.title).clicked() {
-                                clicked = Some(conv.id.clone());
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let star = if is_shared { "●" } else { "○" };
-                                let color = if is_shared {
-                                    theme::WARNING
-                                } else {
-                                    theme::MUTED
-                                };
-                                let tip = if is_shared {
-                                    "Berhenti dibagikan ke MCP"
-                                } else {
-                                    "Jadikan percakapan aktif untuk MCP"
-                                };
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(star).color(color))
-                                            .frame(false),
-                                    )
-                                    .on_hover_text(tip)
-                                    .clicked()
-                                {
-                                    toggle = Some(conv.id.clone());
-                                }
-                            });
-                        });
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                conv.source,
-                                if conv.summary.is_some() {
-                                    "ada ringkasan"
-                                } else {
-                                    "aktif"
-                                }
-                            ))
-                            .small()
-                            .color(theme::MUTED),
-                        );
-                    });
-                }
-            });
-        if let Some(id) = clicked {
-            self.select_conversation(&id);
-        }
-        if let Some(id) = toggle {
-            self.toggle_share(&id);
-        }
-    }
-
-    fn sidebar_status(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            let (color, label) = if self.bridge_online {
-                (theme::SUCCESS, "Bridge online")
-            } else {
-                (theme::MUTED, "Bridge offline")
-            };
-            ui.label(RichText::new("●").color(color));
-            ui.label(RichText::new(label).small().color(theme::TEXT))
-                .on_hover_text(&self.bridge_detail);
-        });
-        if !self.approvals.is_empty() {
-            ui.label(
-                RichText::new(format!("! {} persetujuan menunggu", self.approvals.len()))
-                    .small()
-                    .color(theme::WARNING),
-            );
-        }
-        if let Some(busy) = &self.tool_busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(busy).small().color(theme::MUTED));
-            });
-        }
-        if let Some((notice, at)) = &self.notice
-            && at.elapsed() < Duration::from_secs(6)
-        {
-            ui.label(RichText::new(notice).small().color(theme::ACCENT));
-        }
-    }
-
-    fn topbar(&mut self, ui: &mut egui::Ui) {
-        let active_conv = self
-            .active_id
-            .as_deref()
-            .and_then(|id| self.conversations.iter().find(|c| c.id == id).cloned());
-        let is_shared = self
-            .active_id
-            .as_deref()
-            .is_some_and(|id| self.shared_id.as_deref() == Some(id));
-        let providers = self.providers.clone();
-        let selected_provider = self.selected_provider.clone();
-        let mut toggle_share = false;
-        let mut new_provider = selected_provider.clone();
-        let mut close_error = false;
-
-        ui.horizontal(|ui| {
-            if self.view == View::Chat {
-                ui.vertical(|ui| {
-                    let title = active_conv
-                        .as_ref()
-                        .map(|c| c.title.clone())
-                        .unwrap_or_else(|| "Iris".to_string());
-                    ui.label(RichText::new(truncate_chars(&title, 60)).size(17.0).strong());
-                    let (status, color) = if is_shared {
-                        ("● Dibagikan sebagai conversation aktif untuk MCP", theme::WARNING)
-                    } else {
-                        ("Hanya tersimpan lokal di Iris", theme::MUTED)
-                    };
-                    ui.label(RichText::new(status).small().color(color));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.active_id.is_some() {
-                        let label = if is_shared { "● Dibagikan" } else { "○ Bagikan ke MCP" };
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(label))
-                                    .fill(if is_shared { theme::ACCENT_SOFT } else { theme::SURFACE }),
-                            )
-                            .on_hover_text("Claude/MCP hanya bisa membaca percakapan yang ditandai aktif lewat get_active_conversation")
-                            .clicked()
-                        {
-                            toggle_share = true;
-                        }
-                    }
-                    ui.add_space(6.0);
-                    egui::ComboBox::from_id_salt("provider_select")
-                        .selected_text(if selected_provider == "auto" {
-                            "Auto (routing cerdas)".to_string()
-                        } else {
-                            providers
-                                .iter()
-                                .find(|p| p.id == selected_provider)
-                                .map(|p| p.name.clone())
-                                .unwrap_or_else(|| selected_provider.clone())
-                        })
-                        .width(190.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut new_provider,
-                                "auto".to_string(),
-                                "Auto (routing cerdas)".to_string(),
-                            );
-                            for p in &providers {
-                                ui.selectable_value(
-                                    &mut new_provider,
-                                    p.id.clone(),
-                                    format!("{} · {}", p.name, p.status),
-                                );
-                            }
-                        });
-                    ui.label(RichText::new("Provider").small().color(theme::MUTED));
-                });
-            } else {
-                ui.vertical(|ui| {
-                    let heading = match self.view {
-                        View::Tools => "Tools & Aktivitas",
-                        View::Memory => "Memori & Tautan",
-                        View::Search => "Pencarian Global",
-                        View::Settings => "Pengaturan",
-                        View::Chat => "Chat",
-                    };
-                    ui.label(RichText::new(heading).size(17.0).strong());
-                    ui.label(
-                        RichText::new("Semua aksi melewati permission manager yang sama")
-                            .small()
-                            .color(theme::MUTED),
-                    );
-                });
-            }
-        });
-
-        if new_provider != self.selected_provider {
-            let previous = self.selected_provider.clone();
-            self.selected_provider = new_provider.clone();
-            if previous != "auto"
-                && new_provider != "auto"
-                && !self.messages.is_empty()
-                && let Some(id) = self.active_id.clone()
-            {
-                let ready = self
-                    .providers
-                    .iter()
-                    .any(|p| p.id == new_provider && p.status == "ready");
-                if ready {
-                    match self.core.handoff_conversation(
-                        &id,
-                        &new_provider,
-                        Some("Provider dipilih lewat Iris Desktop"),
-                    ) {
-                        Ok(outcome) => self.set_notice(format!(
-                            "Handoff {} → {} tercatat (event {}).",
-                            outcome.from_provider.as_deref().unwrap_or("?"),
-                            outcome.to_provider,
-                            outcome.event_id
-                        )),
-                        Err(e) => self.set_error(e),
-                    }
-                }
-            }
-        }
-        if toggle_share && let Some(id) = self.active_id.clone() {
-            self.toggle_share(&id);
-        }
-
-        if let Some(err) = self.error.clone() {
-            ui.add_space(6.0);
-            egui::Frame::new()
-                .fill(Color32::from_rgb(62, 28, 34))
-                .stroke(Stroke::new(1.0, theme::DANGER))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("! {err}")).color(theme::TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Tutup").clicked() {
-                                close_error = true;
-                            }
-                        });
-                    });
-                });
-        }
-        if close_error {
-            self.error = None;
-        }
-    }
-
-    fn chat(&mut self, ui: &mut egui::Ui) {
-        let mut send = false;
-        egui::Panel::bottom("composer")
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(Margin::symmetric(20, 14)),
-            )
-            .show(ui, |ui| {
-                let is_sending = self.sending_conversation.is_some();
-                egui::Frame::new()
-                    .fill(theme::INPUT_BG)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!is_sending, |ui| {
-                            let resp = ui.add(
-                                egui::TextEdit::multiline(&mut self.input)
-                                    .desired_rows(3)
-                                    .desired_width(f32::INFINITY)
-                                    .frame(egui::Frame::new())
-                                    .hint_text(
-                                        "Tulis pesan... (Enter untuk kirim, Shift+Enter untuk baris baru)",
-                                    ),
-                            );
-                            if resp.has_focus()
-                                && ui.input(|i| {
-                                    i.key_pressed(egui::Key::Enter) && !i.modifiers.shift
-                                })
-                            {
-                                send = true;
-                            }
-                        });
-                    });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if is_sending {
-                        ui.spinner();
-                        ui.label(RichText::new("Iris sedang menyiapkan balasan...").small().color(theme::MUTED));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let can_send = !is_sending && !self.input.trim().is_empty();
-                        if ui
-                            .add_enabled(
-                                can_send,
-                                egui::Button::new(RichText::new("Kirim").strong())
-                                    .fill(theme::ACCENT)
-                                    .stroke(Stroke::NONE),
-                            )
-                            .clicked()
-                        {
-                            send = true;
-                        }
-                    });
-                });
-            });
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(Margin::symmetric(20, 16)),
-            )
-            .show(ui, |ui| {
-                let active = self.active_id.clone();
-                let messages = self.messages.clone();
-                if active.is_none() || messages.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(ui.available_height() * 0.13);
-                        ui.add(
-                            egui::Image::new((self.logo.id(), egui::vec2(124.0, 124.0)))
-                                .maintain_aspect_ratio(true),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(brand::APP_NAME)
-                                .size(34.0)
-                                .strong()
-                                .color(theme::TEXT),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Satu ruang kerja untuk banyak AI agent")
-                                .size(15.0)
-                                .color(theme::MUTED),
-                        );
-                        ui.add_space(18.0);
-                        egui::Frame::new()
-                            .fill(theme::SURFACE)
-                            .stroke(Stroke::new(1.0, theme::BORDER))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::same(16))
-                            .show(ui, |ui| {
-                                ui.set_max_width(520.0);
-                                ui.label(
-                                    RichText::new("Mulai percakapan baru di kiri, pilih provider di kanan atas, lalu tulis pesan.")
-                                        .color(theme::TEXT),
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("Klik tombol 'Bagikan ke MCP' pada percakapan bila ingin membaginya secara eksplisit ke Claude/MCP. Provider 'Iris Echo' bekerja offline untuk menguji alur chat.")
-                                        .color(theme::MUTED)
-                                        .small(),
-                                );
-                            });
-                    });
-                } else {
-                    let stick = self.scroll_to_bottom;
-                    self.scroll_to_bottom = false;
-                    ScrollArea::vertical()
-                        .id_salt("messages")
-                        .auto_shrink([false, false])
-                        .stick_to_bottom(stick)
-                        .show(ui, |ui| {
-                            for message in &messages {
-                                message_bubble(ui, message);
-                                ui.add_space(8.0);
-                            }
-                            if self.sending_conversation.is_some() {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new("Iris sedang menyusun jawaban...")
-                                            .color(theme::MUTED),
-                                    );
-                                });
-                            }
-                        });
-                }
-            });
-
-        if send {
-            self.send_current();
-        }
-    }
-
-    fn tools_view(&mut self, ui: &mut egui::Ui) {
-        let tools = self.tools.clone();
-        let executions = self.tool_executions.clone();
-        let mut request = false;
-
-        ScrollArea::vertical()
-            .id_salt("tools_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Jalankan tool lokal melalui registry dan permission manager yang sama dengan MCP.")
-                        .color(theme::MUTED),
-                );
-                ui.add_space(8.0);
-
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Uji tool lokal").strong());
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("tool_select")
-                                .selected_text(self.selected_tool.clone())
-                                .width(260.0)
-                                .show_ui(ui, |ui| {
-                                    for info in &tools {
-                                        ui.selectable_value(
-                                            &mut self.selected_tool,
-                                            info.descriptor.name.clone(),
-                                            info.descriptor.name.clone(),
-                                        );
-                                    }
-                                });
-                            let selected_info = tools
-                                .iter()
-                                .find(|t| t.descriptor.name == self.selected_tool);
-                            if let Some(info) = selected_info {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · risk {} · policy {}",
-                                        info.descriptor.category.policy_key(),
-                                        info.descriptor.risk.as_str(),
-                                        info.decision
-                                    ))
-                                    .small()
-                                    .color(status_color(&info.decision)),
-                                );
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::TextEdit::multiline(&mut self.tool_args)
-                                .desired_rows(4)
-                                .desired_width(f32::INFINITY)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text("Argumen JSON, mis. { \"path\": \"README.md\" }"),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(
-                                    self.tool_busy.is_none(),
-                                    egui::Button::new(RichText::new("Minta Eksekusi").strong())
-                                        .fill(theme::ACCENT_SOFT)
-                                        .stroke(Stroke::new(1.0, theme::ACCENT)),
-                                )
-                                .clicked()
-                            {
-                                request = true;
-                            }
-                            if let Some(busy) = &self.tool_busy {
-                                ui.spinner();
-                                ui.label(RichText::new(busy).small().color(theme::MUTED));
-                            }
-                        });
-                    });
-
-                ui.add_space(10.0);
-                ui.label(RichText::new("TOOLS TERDAFTAR").small().strong().color(theme::MUTED));
-                for info in &tools {
-                    egui::Frame::new()
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 9))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&info.descriptor.name).strong().monospace());
-                                ui.label(
-                                    RichText::new(format!("risk {}", info.descriptor.risk.as_str()))
-                                        .small()
-                                        .color(risk_color(info.descriptor.risk.as_str())),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} · {}",
-                                            info.descriptor.category.policy_key(),
-                                            info.decision
-                                        ))
-                                        .small()
-                                        .color(status_color(&info.decision)),
-                                    );
-                                });
-                            });
-                            ui.label(RichText::new(&info.descriptor.description).small().color(theme::MUTED));
-                        });
-                    ui.add_space(6.0);
-                }
-
-                ui.add_space(10.0);
-                ui.label(RichText::new("RIWAYAT EKSEKUSI").small().strong().color(theme::MUTED));
-                if executions.is_empty() {
-                    ui.label(RichText::new("Belum ada eksekusi tool pada percakapan ini.").small().color(theme::MUTED));
-                }
-                for exec in &executions {
-                    egui::Frame::new()
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 9))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&exec.tool_name).strong().monospace());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(exec.status.as_str())
-                                            .small()
-                                            .strong()
-                                            .color(status_color(exec.status.as_str())),
-                                    );
-                                });
-                            });
-                            ui.label(
-                                RichText::new(truncate_chars(&exec.arguments.to_string(), 220))
-                                    .small()
-                                    .monospace()
-                                    .color(theme::MUTED),
-                            );
-                            if let Some(result) = &exec.result {
-                                ui.add_space(2.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(truncate_chars(&result.to_string(), 500))
-                                            .small()
-                                            .monospace()
-                                            .color(theme::TEXT),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                        });
-                    ui.add_space(6.0);
-                }
-            });
-
-        if request {
-            self.request_selected_tool();
-        }
-    }
-
-    fn memory_view(&mut self, ui: &mut egui::Ui) {
-        let global = self.memory_global.clone();
-        let conversation = self.memory_conversation.clone();
-        let links = self.conversation_links.clone();
-        let active_title = self
-            .active_id
-            .as_deref()
-            .and_then(|id| self.conversations.iter().find(|c| c.id == id))
-            .map(|c| c.title.clone());
-        let has_active = active_title.is_some();
-        let mut save_memory = false;
-        let mut delete_memory: Option<String> = None;
-        let mut add_link = false;
-        let mut remove_link: Option<(String, String)> = None;
-
-        ScrollArea::vertical()
-            .id_salt("memory_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Kelola memori global, memori percakapan, dan tautan percakapan secara eksplisit.")
-                        .color(theme::MUTED),
-                );
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Memori Global ({})", global.len())).strong());
-                        if global.is_empty() {
-                            ui.label(RichText::new("Belum ada memori global.").small().color(theme::MUTED));
-                        }
-                        for item in &global {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&item.key).strong().color(theme::TEXT));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.small_button("Hapus").clicked() {
-                                        delete_memory = Some(item.id.clone());
-                                    }
-                                });
-                            });
-                            ui.label(RichText::new(truncate_chars(&item.content, 400)).small().color(theme::MUTED));
-                            ui.separator();
-                        }
-                    });
-
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let title = active_title
-                            .as_deref()
-                            .map(|t| format!("Memori Percakapan · {} ({})", truncate_chars(t, 36), conversation.len()))
-                            .unwrap_or_else(|| "Memori Percakapan".to_string());
-                        ui.label(RichText::new(title).strong());
-                        if !has_active {
-                            ui.label(RichText::new("Pilih percakapan aktif terlebih dahulu.").small().color(theme::MUTED));
-                        } else if conversation.is_empty() {
-                            ui.label(RichText::new("Belum ada memori percakapan.").small().color(theme::MUTED));
-                        }
-                        for item in &conversation {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&item.key).strong().color(theme::TEXT));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.small_button("Hapus").clicked() {
-                                        delete_memory = Some(item.id.clone());
-                                    }
-                                });
-                            });
-                            ui.label(RichText::new(truncate_chars(&item.content, 400)).small().color(theme::MUTED));
-                            ui.separator();
-                        }
-                    });
-
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Tambah / Perbarui Memori").strong());
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.memory_conversation_scope, false, "Global");
-                            ui.selectable_value(
-                                &mut self.memory_conversation_scope,
-                                true,
-                                "Percakapan aktif",
-                            );
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Key");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.memory_key)
-                                    .desired_width(260.0)
-                                    .hint_text("mis. preferensi-bahasa"),
-                            );
-                        });
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::TextEdit::multiline(&mut self.memory_content)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Isi memori yang relevan untuk konteks..."),
-                        );
-                        ui.add_space(6.0);
-                        let can_save = !self.memory_key.trim().is_empty()
-                            && !self.memory_content.trim().is_empty()
-                            && (!self.memory_conversation_scope || has_active);
-                        if ui
-                            .add_enabled(
-                                can_save,
-                                egui::Button::new(RichText::new("Simpan Memori").strong())
-                                    .fill(theme::ACCENT)
-                                    .stroke(Stroke::NONE),
-                            )
-                            .clicked()
-                        {
-                            save_memory = true;
-                        }
-                    });
-
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Tautan Percakapan ({})", links.len())).strong());
-                        ui.label(
-                            RichText::new("Tautan menghubungkan percakapan Iris dengan chat/sesi eksternal (mis. Claude) untuk sinkronisasi eksplisit.")
-                                .small()
-                                .color(theme::MUTED),
-                        );
-                        if links.is_empty() {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("Belum ada tautan untuk percakapan aktif.").small().color(theme::MUTED));
-                        }
-                        for link in &links {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · {}",
-                                        link.external_client, link.external_reference
-                                    ))
-                                    .monospace()
-                                    .color(theme::TEXT),
-                                );
-                                if ui.small_button("Hapus").clicked() {
-                                    remove_link = Some((
-                                        link.external_client.clone(),
-                                        link.external_reference.clone(),
-                                    ));
-                                }
-                            });
-                        }
-                        ui.separator();
-                        ui.add_enabled_ui(has_active, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Client");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.link_client)
-                                        .desired_width(140.0)
-                                        .hint_text("claude"),
-                                );
-                                ui.label("Reference");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.link_reference)
-                                        .desired_width(220.0)
-                                        .hint_text("chat/session id"),
-                                );
-                                let can_link = !self.link_client.trim().is_empty()
-                                    && !self.link_reference.trim().is_empty();
-                                if ui.add_enabled(can_link, egui::Button::new("Tautkan")).clicked() {
-                                    add_link = true;
-                                }
-                            });
-                        });
-                    });
-
-                ui.add_space(10.0);
-                if let Some((client, reference)) = &remove_link
-                    && let Some(id) = self.active_id.clone()
-                {
-                    match self.core.unlink_conversation(&id, client, reference) {
-                        Ok(true) => {
-                            self.set_notice("Tautan percakapan dihapus.");
-                            self.refresh();
-                        }
-                        Ok(false) => self.set_notice("Tautan tidak ditemukan."),
-                        Err(e) => self.set_error(e),
-                    }
-                }
-                if add_link
-                    && let Some(id) = self.active_id.clone()
-                {
-                    match self.core.link_conversation(
-                        &id,
-                        self.link_client.trim(),
-                        self.link_reference.trim(),
-                    ) {
-                        Ok((_, true)) => {
-                        self.link_reference.clear();
-                        self.set_notice("Tautan percakapan ditambahkan.");
-                        self.refresh();
-                        }
-                        Ok((_, false)) => self.set_notice("Tautan sudah ada."),
-                        Err(e) => self.set_error(e),
-                    }
-                }
-                if let Some(id) = delete_memory {
-                    match self.core.delete_memory_item(&id) {
-                        Ok(true) => {
-                            self.set_notice("Memori dihapus.");
-                            self.refresh();
-                        }
-                        Ok(false) => self.set_notice("Memori tidak ditemukan."),
-                        Err(e) => self.set_error(e),
-                    }
-                }
-                if save_memory {
-                    let scope = if self.memory_conversation_scope {
-                        MemoryScope::Conversation
-                    } else {
-                        MemoryScope::Global
-                    };
-                    let conversation_id = if scope == MemoryScope::Conversation {
-                        self.active_id.clone()
-                    } else {
-                        None
-                    };
-                    match self.core.update_memory(
-                        scope,
-                        conversation_id.as_deref(),
-                        self.memory_key.trim(),
-                        self.memory_content.trim(),
-                        &serde_json::json!({}),
-                    ) {
-                        Ok(_) => {
-                            self.memory_key.clear();
-                            self.memory_content.clear();
-                            self.set_notice("Memori disimpan.");
-                            self.refresh();
-                        }
-                        Err(e) => self.set_error(e),
-                    }
-                }
-                ui.add_space(12.0);
-            });
-    }
-
     fn run_search(&mut self) {
         let query = self.search_query.trim().to_string();
         if query.is_empty() {
@@ -1573,563 +699,6 @@ impl IrisApp {
         }
     }
 
-    fn search_view(&mut self, ui: &mut egui::Ui) {
-        let conversations = self.search_conversations.clone();
-        let messages = self.search_messages.clone();
-        let memory = self.search_memory.clone();
-        let mut run = false;
-        let mut open_conversation: Option<String> = None;
-
-        ScrollArea::vertical()
-            .id_salt("search_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Cari lintas judul/ringkasan percakapan, riwayat pesan, dan memori (global + percakapan).")
-                        .color(theme::MUTED),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .desired_width(460.0)
-                            .hint_text("Kata kunci pencarian..."),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        run = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Cari").strong())
-                                .fill(theme::ACCENT)
-                                .stroke(Stroke::NONE),
-                        )
-                        .clicked()
-                    {
-                        run = true;
-                    }
-                });
-                ui.add_space(8.0);
-
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Percakapan ({})", conversations.len())).strong());
-                        if conversations.is_empty() {
-                            ui.label(RichText::new("Tidak ada judul/ringkasan yang cocok.").small().color(theme::MUTED));
-                        }
-                        for conv in &conversations {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&conv.title).strong().color(theme::TEXT));
-                                ui.label(RichText::new(format!("· {}", conv.source)).small().color(theme::MUTED));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.small_button("Buka").clicked() {
-                                        open_conversation = Some(conv.id.clone());
-                                    }
-                                });
-                            });
-                            if let Some(summary) = &conv.summary {
-                                ui.label(RichText::new(truncate_chars(summary, 220)).small().color(theme::MUTED));
-                            }
-                            ui.separator();
-                        }
-                    });
-
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Pesan ({})", messages.len())).strong());
-                        if messages.is_empty() {
-                            ui.label(RichText::new("Tidak ada pesan yang cocok.").small().color(theme::MUTED));
-                        }
-                        for hit in &messages {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · {}",
-                                        hit.conversation_title,
-                                        hit.message.role.as_str()
-                                    ))
-                                    .strong()
-                                    .color(theme::TEXT),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.small_button("Buka").clicked() {
-                                        open_conversation = Some(hit.message.conversation_id.clone());
-                                    }
-                                });
-                            });
-                            ui.label(RichText::new(truncate_chars(&hit.message.content, 260)).small().color(theme::MUTED));
-                            ui.separator();
-                        }
-                    });
-
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Memori ({})", memory.len())).strong());
-                        if memory.is_empty() {
-                            ui.label(RichText::new("Tidak ada memori yang cocok.").small().color(theme::MUTED));
-                        }
-                        for item in &memory {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&item.key).strong().color(theme::TEXT));
-                                ui.label(
-                                    RichText::new(match item.scope {
-                                        MemoryScope::Global => "· global",
-                                        MemoryScope::Conversation => "· percakapan",
-                                    })
-                                    .small()
-                                    .color(theme::MUTED),
-                                );
-                                if let Some(conv_id) = &item.conversation_id
-                                    && ui.small_button("Buka").clicked()
-                                {
-                                    open_conversation = Some(conv_id.clone());
-                                }
-                            });
-                            ui.label(RichText::new(truncate_chars(&item.content, 260)).small().color(theme::MUTED));
-                            ui.separator();
-                        }
-                    });
-                ui.add_space(12.0);
-            });
-
-        if run {
-            self.run_search();
-        }
-        if let Some(id) = open_conversation {
-            self.select_conversation(&id);
-            self.view = View::Chat;
-        }
-    }
-
-    fn settings_view(&mut self, ui: &mut egui::Ui) {
-        let mut settings = self.settings.clone();
-        let mut roots_text = self.roots_text.clone();
-        let mut browser_domains_text = self.browser_domains_text.clone();
-        let mut desktop_apps_text = self.desktop_apps_text.clone();
-        let providers = self.providers.clone();
-        let reports = self.provider_reports.clone();
-        let mut openai_key_input = self.openai_key_input.clone();
-        let mut gemini_key_input = self.gemini_key_input.clone();
-        let mut save = false;
-        let mut autostart_toggle = false;
-        let mut save_openai_key = false;
-        let mut remove_openai_key = false;
-        let mut save_gemini_key = false;
-        let mut remove_gemini_key = false;
-
-        ScrollArea::vertical()
-            .id_salt("settings_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Perubahan permission/workspace berlaku untuk chat, MCP, dan agent sekaligus.")
-                        .color(theme::MUTED),
-                );
-                ui.add_space(10.0);
-
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Workspace Allowlist").strong());
-                        ui.label(
-                            RichText::new("Satu folder per baris. Tool filesystem, terminal, dan git hanya boleh mengakses folder di bawah root ini. Path traversal ditolak.")
-                                .small()
-                                .color(theme::MUTED),
-                        );
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::TextEdit::multiline(&mut roots_text)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                    });
-
-                ui.add_space(10.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Permission Policy").strong());
-                        ui.label(
-                            RichText::new("allow = langsung jalan, ask = butuh persetujuan di desktop, deny = selalu ditolak.")
-                                .small()
-                                .color(theme::MUTED),
-                        );
-                        ui.add_space(4.0);
-                        permission_row(ui, "Baca filesystem", &mut settings.permissions.filesystem_read);
-                        permission_row(ui, "Tulis / hapus filesystem", &mut settings.permissions.filesystem_write);
-                        permission_row(ui, "Terminal (PowerShell)", &mut settings.permissions.terminal);
-                        permission_row(ui, "Git baca (status/diff)", &mut settings.permissions.git_read);
-                        permission_row(ui, "Git tulis (commit)", &mut settings.permissions.git_write);
-                        permission_row(ui, "Browser automation", &mut settings.permissions.browser);
-                        permission_row(ui, "Desktop automation", &mut settings.permissions.desktop);
-                    });
-
-                ui.add_space(10.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Browser & Desktop Automation").strong());
-                        ui.label(
-                            RichText::new("Browser memakai profil terkelola terpisah (CDP port) dan tidak pernah menyentuh profil/cookie browser pengguna. Desktop memakai Windows UI Automation.")
-                                .small()
-                                .color(theme::MUTED),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Browser executable (kosong = auto)");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut settings.browser.executable)
-                                    .desired_width(360.0)
-                                    .hint_text("msedge.exe / chrome.exe"),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("CDP port");
-                            ui.add(
-                                egui::DragValue::new(&mut settings.browser.cdp_port)
-                                    .range(1..=65535),
-                            );
-                            ui.checkbox(&mut settings.browser.headless, "Headless");
-                            ui.label("Timeout (ms)");
-                            ui.add(
-                                egui::DragValue::new(&mut settings.browser.timeout_ms)
-                                    .range(2000..=120000),
-                            );
-                        });
-                        ui.label(RichText::new("Allowed domains (satu per baris; exact host, *.domain, atau * untuk semua http/https)").small().color(theme::MUTED));
-                        ui.add(
-                            egui::TextEdit::multiline(&mut browser_domains_text)
-                                .desired_rows(2)
-                                .desired_width(f32::INFINITY)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Allowed desktop apps (satu executable per baris, mis. notepad.exe; * untuk semua)").small().color(theme::MUTED));
-                        ui.add(
-                            egui::TextEdit::multiline(&mut desktop_apps_text)
-                                .desired_rows(2)
-                                .desired_width(f32::INFINITY)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("Konteks & Ringkasan").strong());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Max chars");
-                            ui.add(egui::DragValue::new(&mut settings.context.max_chars).range(4000..=200000));
-                            ui.label("History limit");
-                            ui.add(egui::DragValue::new(&mut settings.context.history_limit).range(1..=500));
-                            ui.label("Memory limit");
-                            ui.add(egui::DragValue::new(&mut settings.context.memory_limit).range(0..=50));
-                            ui.label("Keep recent");
-                            ui.add(egui::DragValue::new(&mut settings.context.keep_recent_messages).range(1..=100));
-                        });
-                    });
-
-                ui.add_space(10.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Provider & Runtime").strong());
-                        ui.horizontal(|ui| {
-                            ui.label("Provider default");
-                            egui::ComboBox::from_id_salt("settings_provider")
-                                .selected_text(settings.active_provider.clone())
-                                .width(280.0)
-                                .show_ui(ui, |ui| {
-                                    for p in &providers {
-                                        ui.selectable_value(
-                                            &mut settings.active_provider,
-                                            p.id.clone(),
-                                            format!("{} ({})", p.name, provider_status_label(&p.status)),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("OpenCode command").small().color(theme::MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut settings.providers.opencode_command)
-                                        .desired_width(240.0),
-                                );
-                            });
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Codex CLI command").small().color(theme::MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut settings.providers.codex_command)
-                                        .desired_width(240.0),
-                                );
-                            });
-                        });
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("OpenAI-compatible base URL (jalur API resmi)").small().color(theme::MUTED));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut settings.providers.openai_base_url)
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Model").small().color(theme::MUTED));
-                                ui.add(egui::TextEdit::singleline(&mut settings.providers.openai_model).desired_width(220.0));
-                            });
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("API key env var").small().color(theme::MUTED));
-                                ui.add(egui::TextEdit::singleline(&mut settings.providers.openai_api_key_env).desired_width(220.0));
-                            });
-                        });
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("Gemini API base URL (Google AI for Developers)").small().color(theme::MUTED));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut settings.providers.gemini_base_url)
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Model").small().color(theme::MUTED));
-                                ui.add(egui::TextEdit::singleline(&mut settings.providers.gemini_model).desired_width(220.0));
-                            });
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("API key env var").small().color(theme::MUTED));
-                                ui.add(egui::TextEdit::singleline(&mut settings.providers.gemini_api_key_env).desired_width(220.0));
-                            });
-                        });
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Iris tidak mengekstrak cookie/session web. Provider gratis hanya lewat jalur resmi yang didukung (MCP, CLI agent, atau API resmi).")
-                                .small()
-                                .color(theme::MUTED),
-                        );
-                    });
-
-                ui.add_space(10.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Kredensial Provider & Status").strong());
-                        ui.label(
-                            RichText::new("API key disimpan di Windows Credential Manager (service 'Iris'), tidak pernah ditulis ke config.toml atau SQLite. Env var tetap diprioritaskan bila diatur.")
-                                .small()
-                                .color(theme::MUTED),
-                        );
-                        ui.add_space(4.0);
-                        for report in &reports {
-                            let ready = report.descriptor.status == "ready";
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(&report.descriptor.name).strong());
-                                ui.label(
-                                    RichText::new(provider_status_label(&report.descriptor.status))
-                                        .small()
-                                        .color(if ready { theme::SUCCESS } else { theme::MUTED }),
-                                );
-                                ui.label(
-                                    RichText::new(format!("· auth: {}", auth_kind_label(&report.auth_kind)))
-                                        .small()
-                                        .color(theme::MUTED),
-                                );
-                            });
-                            ui.label(
-                                RichText::new(&report.descriptor.description)
-                                    .small()
-                                    .color(theme::MUTED),
-                            );
-                            let capabilities = report.descriptor.capabilities.join(", ");
-                            let usage = if report.usage.requests > 0 {
-                                format!(
-                                    "Usage: {} request · {} prompt + {} completion = {} token",
-                                    report.usage.requests,
-                                    report.usage.prompt_tokens,
-                                    report.usage.completion_tokens,
-                                    report.usage.total_tokens
-                                )
-                            } else {
-                                "Usage: belum ada data token".to_string()
-                            };
-                            ui.label(
-                                RichText::new(format!("Kemampuan: {capabilities} · {usage}"))
-                                    .small()
-                                    .color(theme::MUTED),
-                            );
-                            if let Some(env) = &report.env_var {
-                                let env_state = if report.env_configured {
-                                    "terdeteksi"
-                                } else {
-                                    "belum diatur"
-                                };
-                                let cred_state = if report.credential_stored {
-                                    "tersimpan"
-                                } else {
-                                    "belum ada"
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Env {env}: {env_state} · Credential Manager: {cred_state}"
-                                    ))
-                                    .small()
-                                    .color(theme::MUTED),
-                                );
-                            }
-                            let is_openai = report.descriptor.id == "openai-compatible";
-                            let is_gemini = report.descriptor.id == "google-gemini";
-                            if is_openai || is_gemini {
-                                let (input, save_flag, remove_flag) = if is_openai {
-                                    (&mut openai_key_input, &mut save_openai_key, &mut remove_openai_key)
-                                } else {
-                                    (&mut gemini_key_input, &mut save_gemini_key, &mut remove_gemini_key)
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(input)
-                                            .password(true)
-                                            .hint_text("Tempel API key...")
-                                            .desired_width(250.0),
-                                    );
-                                    if ui
-                                        .add_enabled(
-                                            !input.trim().is_empty(),
-                                            egui::Button::new("Simpan ke Credential Manager"),
-                                        )
-                                        .clicked()
-                                    {
-                                        *save_flag = true;
-                                    }
-                                    if report.credential_stored && ui.button("Hapus").clicked() {
-                                        *remove_flag = true;
-                                    }
-                                });
-                            }
-                            ui.separator();
-                        }
-                    });
-
-                ui.add_space(10.0);
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Iris Bridge").strong());
-                        ui.label(
-                            RichText::new(format!(
-                                "Status: {} · {}",
-                                if self.bridge_online { "online" } else { "offline" },
-                                self.bridge_detail
-                            ))
-                            .small()
-                            .color(if self.bridge_online { theme::SUCCESS } else { theme::MUTED }),
-                        );
-                        ui.label(
-                            RichText::new("Bridge adalah proses background terpisah. Jalankan `iris-bridge daemon` atau aktifkan autostart saat login Windows.")
-                                .small()
-                                .color(theme::MUTED),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let label = if self.autostart {
-                                "[x] Autostart Iris Bridge (login Windows)"
-                            } else {
-                                "[ ] Autostart Iris Bridge (login Windows)"
-                            };
-                            if ui.button(label).clicked() {
-                                autostart_toggle = true;
-                            }
-                        });
-                        ui.separator();
-                        ui.label(RichText::new("Lokasi data").small().strong().color(theme::MUTED));
-                        ui.label(RichText::new(self.core.paths().data_dir.display().to_string()).small().monospace().color(theme::MUTED));
-                        ui.label(RichText::new(format!("Config: {}", self.core.paths().config_path.display())).small().monospace().color(theme::MUTED));
-                        ui.label(RichText::new(format!("Database: {}", self.core.paths().db_path.display())).small().monospace().color(theme::MUTED));
-                    });
-
-                ui.add_space(12.0);
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Simpan & Terapkan").strong())
-                            .fill(theme::ACCENT)
-                            .stroke(Stroke::NONE),
-                    )
-                    .clicked()
-                {
-                    save = true;
-                }
-                ui.add_space(12.0);
-            });
-
-        self.settings = settings;
-        self.roots_text = roots_text;
-        self.browser_domains_text = browser_domains_text;
-        self.desktop_apps_text = desktop_apps_text;
-        self.openai_key_input = openai_key_input.clone();
-        self.gemini_key_input = gemini_key_input.clone();
-        if save {
-            self.save_settings();
-        }
-        if save_openai_key {
-            self.save_credential("openai-compatible", openai_key_input.trim());
-            self.openai_key_input.clear();
-        }
-        if remove_openai_key {
-            self.remove_credential("openai-compatible");
-            self.openai_key_input.clear();
-        }
-        if save_gemini_key {
-            self.save_credential("google-gemini", gemini_key_input.trim());
-            self.gemini_key_input.clear();
-        }
-        if remove_gemini_key {
-            self.remove_credential("google-gemini");
-            self.gemini_key_input.clear();
-        }
-        if autostart_toggle {
-            self.toggle_autostart();
-        }
-    }
-
     fn poll_tray(&mut self, ctx: &egui::Context) {
         while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
             match event.id.0.as_str() {
@@ -2150,109 +719,6 @@ impl IrisApp {
             }
         }
     }
-
-    fn approval_modal(&mut self, ctx: &egui::Context) {
-        if self.approvals.is_empty() {
-            return;
-        }
-        let approval = self.approvals[0].clone();
-        let mut decision: Option<bool> = None;
-        egui::Window::new("Persetujuan Diperlukan")
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .default_width(540.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("!").size(24.0).strong().color(theme::WARNING));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&approval.tool_name).strong().size(16.0));
-                        ui.label(
-                            RichText::new(format!(
-                                "Kategori: {} · percakapan: {}",
-                                approval.scope,
-                                approval
-                                    .conversation_id
-                                    .clone()
-                                    .unwrap_or_else(|| "-".to_string())
-                            ))
-                            .small()
-                            .color(theme::MUTED),
-                        );
-                    });
-                });
-                ui.add_space(8.0);
-                ui.label("Tool berikut ingin dijalankan:");
-                egui::Frame::new()
-                    .fill(theme::INPUT_BG)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    serde_json::to_string_pretty(&approval.arguments)
-                                        .unwrap_or_else(|_| approval.arguments.to_string()),
-                                )
-                                .monospace()
-                                .color(theme::TEXT),
-                            )
-                            .wrap(),
-                        );
-                    });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Periksa command dan target file sebelum menyetujui.")
-                        .small()
-                        .color(theme::MUTED),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let busy = self.tool_busy.is_some();
-                    if ui
-                        .add_enabled(
-                            !busy,
-                            egui::Button::new(RichText::new("Setujui & Jalankan").strong())
-                                .fill(Color32::from_rgb(28, 72, 54))
-                                .stroke(Stroke::new(1.0, theme::SUCCESS)),
-                        )
-                        .clicked()
-                    {
-                        decision = Some(true);
-                    }
-                    if ui
-                        .add_enabled(
-                            !busy,
-                            egui::Button::new(RichText::new("Tolak").color(theme::DANGER))
-                                .fill(Color32::from_rgb(64, 28, 32))
-                                .stroke(Stroke::new(1.0, theme::DANGER)),
-                        )
-                        .clicked()
-                    {
-                        decision = Some(false);
-                    }
-                    if busy {
-                        ui.spinner();
-                        ui.label(RichText::new("Memproses...").small().color(theme::MUTED));
-                    }
-                });
-                if self.approvals.len() > 1 {
-                    ui.label(
-                        RichText::new(format!(
-                            "+{} permintaan lain menunggu",
-                            self.approvals.len() - 1
-                        ))
-                        .small()
-                        .color(theme::MUTED),
-                    );
-                }
-            });
-        if let Some(approve) = decision {
-            self.decide_approval(&approval.id, approve);
-        }
-    }
 }
 
 impl eframe::App for IrisApp {
@@ -2263,24 +729,36 @@ impl eframe::App for IrisApp {
 
         egui::Panel::left("sidebar")
             .resizable(true)
-            .default_size(280.0)
+            .default_size(264.0)
             .min_size(230.0)
-            .max_size(420.0)
+            .max_size(380.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::SIDEBAR_BG)
-                    .inner_margin(Margin::same(14)),
+                    .inner_margin(Margin::same(theme::SP_3 as i8)),
             )
             .show(ui, |ui| self.sidebar(ui));
 
         egui::Panel::top("topbar")
             .resizable(false)
+            .exact_size(52.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(Margin::symmetric(18, 12)),
+                    .inner_margin(Margin::same(0)),
             )
             .show(ui, |ui| self.topbar(ui));
+
+        if self.error.is_some() {
+            egui::Panel::top("error_banner")
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG)
+                        .inner_margin(Margin::symmetric(18, 0)),
+                )
+                .show(ui, |ui| self.error_banner(ui));
+        }
 
         egui::CentralPanel::default()
             .frame(
@@ -2298,6 +776,161 @@ impl eframe::App for IrisApp {
 
         self.approval_modal(&ctx);
         ctx.request_repaint_after(Duration::from_millis(120));
+    }
+}
+
+fn bridge_daemon_executable() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bridge = exe.parent()?.join("iris-bridge.exe");
+    bridge.is_file().then_some(bridge)
+}
+
+fn spawn_bridge_hidden(
+    exe: &std::path::Path,
+    args: &[&str],
+) -> std::io::Result<std::process::Child> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+}
+
+fn relay_url_from_config(bridge: &iris_common::BridgeConfig) -> String {
+    let configured = bridge.relay_url.trim();
+    if !configured.is_empty() {
+        return configured.to_string();
+    }
+    std::env::var("IRIS_RELAY_URL")
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Ask background bridge processes to shut down, wait until their control
+/// pipes close, then start fresh daemon + relay worker processes that load the
+/// latest `config.toml`. If an older bridge build does not understand the
+/// `shutdown` command, fall back to terminating matching processes.
+async fn restart_bridge_services(pipe_name: String, relay_url: String) -> Result<String, String> {
+    let control_pipe = format!("{pipe_name}_relay");
+    for pipe in [&pipe_name, &control_pipe] {
+        if iris_platform::pipe_is_available(pipe) {
+            let _ =
+                iris_platform::pipe_request(pipe, &serde_json::json!({ "cmd": "shutdown" })).await;
+        }
+    }
+    let mut stopped = false;
+    for _ in 0..30 {
+        if !iris_platform::pipe_is_available(&pipe_name)
+            && !iris_platform::pipe_is_available(&control_pipe)
+        {
+            stopped = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !stopped {
+        tracing::warn!("bridge tidak merespons shutdown; menghentikan proses iris-bridge");
+        if let Some(exe) = bridge_daemon_executable() {
+            if let Err(err) = iris_platform::terminate_processes_for_executable(&exe) {
+                tracing::warn!(error = %err, "gagal menghentikan proses iris-bridge lama");
+            }
+            for _ in 0..30 {
+                let still_running = iris_platform::process_ids_for_executable(&exe)
+                    .map(|pids| !pids.is_empty())
+                    .unwrap_or(false);
+                if !still_running {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    // Give the old single-instance mutex and pipe handles a moment to release.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    ensure_bridge_daemon(pipe_name).await;
+    ensure_relay_worker(relay_url).await;
+    Ok("Iris Bridge berhasil direstart dengan konfigurasi terbaru.".to_string())
+}
+
+/// Start `iris-bridge daemon` next to Iris when no bridge is listening yet.
+/// The daemon is spawned hidden and detached from the UI process.
+async fn ensure_bridge_daemon(pipe_name: String) {
+    if iris_platform::pipe_is_available(&pipe_name) {
+        return;
+    }
+    let Some(exe) = bridge_daemon_executable() else {
+        tracing::warn!(
+            "iris-bridge.exe tidak ditemukan di folder Iris; bridge tidak dijalankan otomatis"
+        );
+        return;
+    };
+    match spawn_bridge_hidden(&exe, &["daemon"]) {
+        Ok(child) => {
+            tracing::info!(bridge = %exe.display(), "menjalankan Iris Bridge daemon otomatis");
+            drop(child);
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "gagal menjalankan Iris Bridge daemon");
+            return;
+        }
+    }
+    for _ in 0..30 {
+        if iris_platform::pipe_is_available(&pipe_name) {
+            tracing::info!("Iris Bridge daemon siap");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tracing::warn!("Iris Bridge daemon belum merespons setelah 3 detik");
+}
+
+fn relay_worker_token_configured() -> bool {
+    if std::env::var("IRIS_RELAY_WORKER_TOKEN")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    iris_platform::WindowsCredentialStore::default()
+        .get(&iris_platform::relay_worker_token_entry())
+        .ok()
+        .flatten()
+        .is_some_and(|token| !token.trim().is_empty())
+}
+
+/// Start `iris-bridge relay <url>` hidden when a relay URL is configured.
+/// A named mutex inside the worker makes duplicate launches exit quietly.
+async fn ensure_relay_worker(relay_url: String) {
+    let relay_url = relay_url.trim().to_string();
+    if relay_url.is_empty() {
+        return;
+    }
+    let Some(exe) = bridge_daemon_executable() else {
+        tracing::warn!(
+            "iris-bridge.exe tidak ditemukan di folder Iris; relay worker tidak dijalankan otomatis"
+        );
+        return;
+    };
+    if !relay_worker_token_configured() {
+        tracing::warn!(
+            "token worker relay belum disimpan; jalankan `iris-bridge relay store-token`"
+        );
+        return;
+    }
+    match spawn_bridge_hidden(&exe, &["relay", &relay_url]) {
+        Ok(child) => {
+            tracing::info!(relay_url = %relay_url, "menjalankan Iris Relay worker otomatis");
+            drop(child);
+        }
+        Err(err) => tracing::warn!(error = %err, "gagal menjalankan Iris Relay worker"),
     }
 }
 
@@ -2343,136 +976,4 @@ fn truncate_chars(text: &str, max: usize) -> String {
         out.push('…');
     }
     out
-}
-
-fn provider_status_label(status: &str) -> String {
-    if status == "ready" {
-        "siap".to_string()
-    } else if status == "not_installed" {
-        "belum terpasang".to_string()
-    } else if let Some(env) = status.strip_prefix("needs_api_key:") {
-        format!("butuh API key ({env})")
-    } else {
-        status.to_string()
-    }
-}
-
-fn auth_kind_label(kind: &str) -> &'static str {
-    match kind {
-        "none" => "tanpa akun",
-        "cli" => "login CLI",
-        "env" => "environment variable",
-        "credential_manager" => "Windows Credential Manager",
-        "missing" => "belum diatur",
-        _ => "tidak diketahui",
-    }
-}
-
-fn status_color(status: &str) -> Color32 {
-    match status {
-        "ready" | "success" | "allowed" | "executed" => theme::SUCCESS,
-        "pending_approval" | "needs_approval" | "running" | "processing" | "pending" => {
-            theme::WARNING
-        }
-        "denied" | "error" | "not_installed" | "failed" => theme::DANGER,
-        other if other.starts_with("needs_api_key") => theme::WARNING,
-        _ => theme::MUTED,
-    }
-}
-
-fn risk_color(risk: &str) -> Color32 {
-    match risk {
-        "high" => theme::DANGER,
-        "medium" => theme::WARNING,
-        _ => theme::SUCCESS,
-    }
-}
-
-fn message_bubble(ui: &mut egui::Ui, message: &Message) {
-    let (fill, stroke_color, role_label, role_color) = match message.role {
-        Role::User => (
-            theme::USER_BUBBLE,
-            theme::ACCENT,
-            "Anda".to_string(),
-            theme::ACCENT,
-        ),
-        Role::Assistant => (
-            theme::ASSISTANT_BUBBLE,
-            theme::BORDER,
-            match &message.provider {
-                Some(p) => format!("Asisten · {p}"),
-                None => "Asisten".to_string(),
-            },
-            theme::SUCCESS,
-        ),
-        Role::Tool => (
-            theme::TOOL_BUBBLE,
-            theme::WARNING,
-            "Tool".to_string(),
-            theme::WARNING,
-        ),
-        Role::System => (
-            theme::SURFACE,
-            theme::MUTED,
-            "Sistem".to_string(),
-            theme::MUTED,
-        ),
-    };
-    let max_w = (ui.available_width() * 0.86).max(240.0);
-    let draw = |ui: &mut egui::Ui| {
-        ui.set_max_width(max_w);
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(Stroke::new(1.0, stroke_color))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_max_width((max_w - 26.0).max(120.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(role_label).small().strong().color(role_color));
-                    if message.source == "mcp" {
-                        ui.label(RichText::new("· via MCP").small().color(theme::MUTED));
-                    }
-                });
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(RichText::new(&message.content).color(theme::TEXT))
-                        .wrap()
-                        .selectable(true),
-                );
-            });
-    };
-    if message.role == Role::User {
-        ui.with_layout(Layout::right_to_left(Align::TOP), draw);
-    } else {
-        ui.with_layout(Layout::top_down(Align::Min), draw);
-    }
-}
-
-fn permission_row(ui: &mut egui::Ui, label: &str, action: &mut PermissionAction) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            egui::ComboBox::from_id_salt(format!("perm_{label}"))
-                .selected_text(permission_label(*action))
-                .width(110.0)
-                .show_ui(ui, |ui| {
-                    for option in [
-                        PermissionAction::Allow,
-                        PermissionAction::Ask,
-                        PermissionAction::Deny,
-                    ] {
-                        ui.selectable_value(action, option, permission_label(option));
-                    }
-                });
-        });
-    });
-}
-
-fn permission_label(action: PermissionAction) -> &'static str {
-    match action {
-        PermissionAction::Allow => "allow",
-        PermissionAction::Ask => "ask",
-        PermissionAction::Deny => "deny",
-    }
 }

@@ -2,13 +2,13 @@
 
 Iris adalah aplikasi desktop Windows **local-first** yang menyatukan percakapan AI dari beberapa provider/client (Claude via MCP, OpenCode, Codex CLI, OpenAI-compatible API, Google Gemini API, dan provider lokal untuk demo) di atas satu *harness* bersama: riwayat percakapan, shared memory, antrean event untuk sinkronisasi eksplisit, serta eksekusi tool lokal dengan permission dan approval.
 
-Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini mencakup **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe), **Phase 4 — Provider/Agent Adapters & Credential Management**, **Phase 5 — Browser/Desktop Automation**, dan **Phase 6 — Advanced Orchestration** (context budget + auto-summary, routing provider, handoff, delegasi agent), ditambah system tray, pipeline installer MSI per-user, dan **Remote MCP Relay** Node/TypeScript untuk Vercel dengan worker Rust outbound `iris-bridge relay`.
+Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Implementasi ini mencakup **MVP fungsional full-Rust** (egui/eframe + SQLite + MCP stdio + Windows named pipe), **Phase 4 — Provider/Agent Adapters & Credential Management**, **Phase 5 — Browser/Desktop Automation**, **Phase 6 — Advanced Orchestration** (context budget + auto-summary, routing provider, handoff, delegasi agent), dan **redesign UI Iris Bloom (v0.3.0)**, ditambah system tray, pipeline installer MSI per-user, dan **Remote MCP Relay** Node/TypeScript untuk Vercel dengan worker Rust outbound `iris-bridge relay`.
 
 > Prinsip utama: **tidak ada ekstraksi cookie/session token** dari akun web gratis. Integrasi hanya lewat jalur resmi (MCP, CLI/agent runtime, official API) dan sinkronisasi percakapan selalu **eksplisit** oleh pengguna.
 
 ## Fitur MVP
 
-- **Iris Desktop (egui/eframe)** — sidebar percakapan, chat multi-provider + mode **Auto (routing cerdas)**, tombol eksplisit `○ Bagikan ke MCP`, panel **Tools**, **Memori** (memory manager + tautan percakapan), **Cari** (pencarian global percakapan/pesan/memori), **Pengaturan** (permission, browser/desktop, konteks, provider), modal approval, status Bridge, notifikasi event MCP. System tray menyediakan menu Tampilkan Iris / Percakapan Baru / Keluar.
+- **Iris Desktop (egui/eframe)** — tampilan **Iris Bloom** dengan sidebar percakapan, chat multi-provider + mode **Auto (routing cerdas)**, tombol eksplisit Bagikan ke MCP, panel **Tools**, **Memori** (memory manager + tautan percakapan), **Cari** (pencarian global percakapan/pesan/memori), **Pengaturan** (permission segmented, toggle autostart, browser/desktop, konteks, provider, kredensial, bridge), modal approval dengan argumen lengkap, status Bridge, dan notifikasi event MCP. System tray menyediakan menu Tampilkan Iris / Percakapan Baru / Keluar.
 - **Iris Core** — facade tunggal untuk UI, MCP, dan Bridge: conversation, message, context builder, memory, provider, tool execution, event queue, routing provider, handoff, delegasi agent, pencarian global.
 - **Iris Bridge** — tiga mode:
   - `iris-bridge mcp`: MCP server stdio (17 tools) untuk Claude Desktop / MCP client lain.
@@ -46,8 +46,8 @@ Rancangan mengikuti `Randy/Projects/Iris/Rancangan Awal.md` di Second Brain. Imp
 
 Rilis Windows x64 tersedia di halaman [GitHub Releases](https://github.com/RanR112/iris/releases/latest):
 
-- **`Iris-0.2.0-x64.msi`** — installer per-user (tanpa admin), membuat shortcut Start Menu. Disarankan untuk pemakaian sehari-hari.
-- **`Iris-0.2.0-windows-x64-portable.zip`** — ekstrak seluruh isi ZIP ke satu folder, lalu jalankan `Iris.exe`. Pastikan `iris-bridge.exe` tetap berada di folder yang sama.
+- **`Iris-0.3.0-x64.msi`** — installer per-user (tanpa admin), membuat shortcut Start Menu. Disarankan untuk pemakaian sehari-hari.
+- **`Iris-0.3.0-windows-x64-portable.zip`** — ekstrak seluruh isi ZIP ke satu folder, lalu jalankan `Iris.exe`. Pastikan `iris-bridge.exe` tetap berada di folder yang sama.
 - **`SHA256SUMS.txt`** — checksum SHA-256 untuk MSI dan portable ZIP.
 
 Binary dan MSI belum ditandatangani Authenticode, jadi Windows SmartScreen dapat menampilkan peringatan dari publisher yang tidak dikenal. Verifikasi checksum SHA-256 dengan `Get-FileHash -Algorithm SHA256 <file>` sebelum menjalankan.
@@ -83,8 +83,8 @@ cargo build --release -p iris-desktop -p iris-bridge
 # Opsional: bangun MSI + portable ZIP + checksum (WiX: dotnet tool install --global wix --version 5.0.2)
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 # hasil:
-#   dist\Iris-0.2.0-x64.msi
-#   dist\Iris-0.2.0-windows-x64-portable.zip
+#   dist\Iris-0.3.0-x64.msi
+#   dist\Iris-0.3.0-windows-x64-portable.zip
 #   dist\SHA256SUMS.txt
 ```
 
@@ -100,7 +100,7 @@ Workflow [`release.yml`](.github/workflows/release.yml) berjalan otomatis saat t
 2. Build release Rust + MSI + portable ZIP + `SHA256SUMS.txt` lewat `scripts/package.ps1`.
 3. Mempublikasikan GitHub Release dengan ketiga file tersebut dan catatan rilis dari `docs/releases/<tag>.md` bila tersedia (fallback: catatan otomatis GitHub).
 
-Untuk merilis versi baru: perbarui versi di `Cargo.toml`, tambahkan `docs/releases/vX.Y.Z.md`, commit, lalu `git tag vX.Y.Z` dan `git push origin vX.Y.Z`. Rilis terbaru `v0.2.0` memakai [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md); rilis sebelumnya ada di [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
+Untuk merilis versi baru: perbarui versi di `Cargo.toml`, tambahkan `docs/releases/vX.Y.Z.md`, commit, lalu `git tag vX.Y.Z` dan `git push origin vX.Y.Z`. Rilis terbaru `v0.3.0` memakai [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md); rilis sebelumnya ada di [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md) dan [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Provider
 
@@ -334,7 +334,7 @@ crates/
 migrations/          0001_init.sql, 0002_provider_usage.sql
 scripts/              e2e_mcp.py, e2e_pipe.py, package.ps1
 remote/               aplikasi Vercel remote MCP relay (TypeScript, mcp-handler, Upstash Redis) + tests
-docs/                 arsitektur, keputusan, MCP, keamanan, provider, checklist MVP, releases/v0.1.0.md, releases/v0.2.0.md
+docs/                 arsitektur, keputusan, MCP, keamanan, provider, checklist MVP, releases/v0.1.0.md, releases/v0.2.0.md, releases/v0.3.0.md
 resources/            ikon aplikasi (iris-logo.png, iris.ico); brief logo di LOGO.md
 installer/            Iris.wxs (MSI per-user), PORTABLE_README.txt, README.md
 .github/workflows/    release.yml (build + publikasi GitHub Release saat tag v*)
@@ -353,6 +353,7 @@ Sudah berjalan:
 - [x] **Phase 4**: API key OpenAI-compatible/Gemini di Windows Credential Manager (dikelola dari Settings), adapter resmi Codex CLI & Gemini API, capability matrix/status di UI, normalisasi error provider, usage tracking SQLite (`provider_usage`).
 - [x] **Phase 5**: tool `browser.*` (CDP Chrome/Edge profil terkelola, domain allowlist, screenshot) dan `desktop.*` (Windows UI Automation, app allowlist, screenshot) di bawah permission `ask` + approval.
 - [x] **Phase 6**: context budget + ringkasan otomatis deterministik, routing provider otomatis (`auto`), handoff eksplisit lintas provider, delegasi task agent-to-agent (maks depth 2), UI memory manager/link viewer/pencarian global.
+- [x] **Redesign Iris Bloom (v0.3.0)**: palet/tipografi terpusat, sidebar/topbar baru, chat/composer/empty state baru, tampilan Tools/Memori/Cari/Pengaturan yang konsisten, permission segmented, toggle autostart, panel simpan selalu terlihat, dan modal approval dengan argumen lengkap yang dapat di-scroll tanpa terpotong.
 - [x] System tray (Tampilkan Iris / Percakapan Baru / Keluar), logo resmi di UI/tray/window/exe/MSI, dan `Iris.exe` GUI subsystem tanpa jendela terminal.
 - [x] Installer MSI per-user (WiX) + pipeline Authenticode signing opsional (`scripts/package.ps1`).
 - [x] **Remote MCP Relay (Vercel + Upstash Redis)** + worker Rust outbound `iris-bridge relay` (worker token di Windows Credential Manager/env), 17 tools yang sama dengan MCP lokal; lihat [`remote/README.md`](remote/README.md).
@@ -368,6 +369,7 @@ Catatan status remote relay: implementasi dan test lokal lulus (16 test relay/Up
 Dokumen lain:
 
 - [`LOGO.md`](LOGO.md) — brief dan instruksi pembuatan logo Iris
+- [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md) — catatan rilis v0.3.0 (redesign Iris Bloom)
 - [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md) — catatan rilis v0.2.0
 - [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md) — catatan rilis v0.1.0
 - [`docs/architecture.md`](docs/architecture.md)

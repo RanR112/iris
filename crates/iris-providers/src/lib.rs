@@ -6,6 +6,8 @@
 //! accounts are never extracted or reused here.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -34,6 +36,35 @@ pub struct ProviderRequest {
     pub model: Option<String>,
     pub system_prompt: Option<String>,
     pub workspace: Option<PathBuf>,
+    /// Every workspace root allowed by Iris permission policy. External agent
+    /// runtimes use this list to choose their working directory.
+    #[serde(default)]
+    pub workspace_roots: Vec<PathBuf>,
+}
+
+/// Choose the working directory for an external CLI runtime. Prefer an allowed
+/// root explicitly mentioned in the conversation (newest message first), then
+/// fall back to the primary workspace.
+fn external_workspace(request: &ProviderRequest) -> Option<PathBuf> {
+    let roots: Vec<&PathBuf> = if request.workspace_roots.is_empty() {
+        request.workspace.iter().collect()
+    } else {
+        request.workspace_roots.iter().collect()
+    };
+    for message in request.messages.iter().rev() {
+        let content = message.content.to_lowercase();
+        for root in &roots {
+            let text = root.to_string_lossy();
+            let needle = text.trim_end_matches(['\\', '/']);
+            if !needle.is_empty() && content.contains(&needle.to_lowercase()) {
+                return Some((*root).clone());
+            }
+        }
+    }
+    request
+        .workspace
+        .clone()
+        .or_else(|| roots.first().map(|root| (*root).clone()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,44 +324,251 @@ fn truncate(text: &str, max: usize) -> String {
     }
 }
 
-/// Resolve a CLI name or path (including Windows `.cmd`/`.bat` shims created by
-/// npm/pnpm) without going through a shell for `.exe` programs.
-fn resolve_cli_command(command: &str) -> Option<PathBuf> {
-    let trimmed = command.trim();
+/// How a resolved CLI program must be launched on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliKind {
+    /// Native executable (`.exe`/`.com` or PE binary) launched directly.
+    Direct,
+    /// Batch shim (`.cmd`/`.bat`) launched through `cmd.exe`.
+    CmdScript,
+    /// PowerShell script (`.ps1`) launched through `powershell.exe`.
+    PowerShellScript,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedCli {
+    path: PathBuf,
+    kind: CliKind,
+}
+
+fn is_pe_executable(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic).is_ok() && &magic == b"MZ"
+}
+
+fn classify_executable(path: &Path) -> Option<CliKind> {
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "cmd" | "bat" if cfg!(windows) => Some(CliKind::CmdScript),
+        "ps1" if cfg!(windows) => Some(CliKind::PowerShellScript),
+        "exe" | "com" if cfg!(windows) => is_pe_executable(path).then_some(CliKind::Direct),
+        // Extensionless (or unknown-extension) files are only accepted when they
+        // are real Windows PE binaries; POSIX shell shims created by npm/pnpm
+        // must never be passed to CreateProcess (it fails with os error 193).
+        _ if cfg!(windows) => is_pe_executable(path).then_some(CliKind::Direct),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn parse_pathext(pathext: Option<&OsStr>) -> Vec<String> {
+    const DEFAULT_EXTENSIONS: &[&str] = &[".exe", ".com", ".bat", ".cmd"];
+    let raw = pathext.and_then(OsStr::to_str).unwrap_or_default();
+    let mut exts: Vec<String> = Vec::new();
+    for part in raw.split(';') {
+        let ext = part.trim().to_ascii_lowercase();
+        if ext.is_empty() || !ext.starts_with('.') {
+            continue;
+        }
+        let known = matches!(ext.as_str(), ".exe" | ".com" | ".cmd" | ".bat" | ".ps1");
+        if known && !exts.contains(&ext) {
+            exts.push(ext);
+        }
+    }
+    if exts.is_empty() {
+        exts = DEFAULT_EXTENSIONS
+            .iter()
+            .map(|ext| ext.to_string())
+            .collect();
+    }
+    // Prefer native binaries over command scripts when both exist in the same
+    // directory (stable sort keeps PATHEXT order inside each group).
+    exts.sort_by_key(|ext| match ext.as_str() {
+        ".exe" | ".com" => 0,
+        ".cmd" | ".bat" => 1,
+        _ => 2,
+    });
+    exts
+}
+
+#[cfg(windows)]
+fn resolve_in_dirs(command: &str, dirs: &[PathBuf], exts: &[String]) -> Option<ResolvedCli> {
+    let direct = Path::new(command);
+    let has_known_ext = direct
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "exe" | "com" | "bat" | "cmd" | "ps1"
+            )
+        })
+        .unwrap_or(false);
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if has_known_ext {
+            let candidate = dir.join(command);
+            if let Some(kind) = classify_executable(&candidate) {
+                return Some(ResolvedCli {
+                    path: candidate,
+                    kind,
+                });
+            }
+            continue;
+        }
+        for ext in exts {
+            let candidate = dir.join(format!("{command}{ext}"));
+            if let Some(kind) = classify_executable(&candidate) {
+                return Some(ResolvedCli {
+                    path: candidate,
+                    kind,
+                });
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn resolve_in_windows_path(
+    command: &str,
+    path_var: &OsStr,
+    pathext: Option<&OsStr>,
+) -> Option<ResolvedCli> {
+    let dirs: Vec<PathBuf> = std::env::split_paths(path_var).collect();
+    let exts = parse_pathext(pathext);
+    resolve_in_dirs(command, &dirs, &exts)
+}
+
+/// Resolve a CLI name or path without spawning any subprocess. On Windows this
+/// walks PATH and PATHEXT looking for real executables (`.exe`/`.com`) or
+/// command shims (`.cmd`/`.bat`), skipping extensionless POSIX shims that npm
+/// and pnpm place next to the `.cmd` wrapper.
+fn resolve_cli(command: &str) -> Option<ResolvedCli> {
+    let trimmed = command.trim().trim_matches('"');
     if trimmed.is_empty() {
         return None;
     }
     let direct = Path::new(trimmed);
-    if direct.is_absolute() || direct.components().count() > 1 {
-        return direct.exists().then(|| direct.to_path_buf());
+    let looks_like_path = direct.is_absolute()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || direct.components().count() > 1;
+    if looks_like_path {
+        return classify_executable(direct).map(|kind| ResolvedCli {
+            path: direct.to_path_buf(),
+            kind,
+        });
     }
-    let output = std::process::Command::new("where")
-        .arg(trimmed)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    #[cfg(windows)]
+    {
+        let path_var = std::env::var_os("PATH").unwrap_or_default();
+        let pathext = std::env::var_os("PATHEXT");
+        resolve_in_windows_path(trimmed, &path_var, pathext.as_deref())
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(PathBuf::from)
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(trimmed);
+            let is_executable = std::fs::metadata(&candidate)
+                .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false);
+            if is_executable {
+                return Some(ResolvedCli {
+                    path: candidate,
+                    kind: CliKind::Direct,
+                });
+            }
+        }
+        None
+    }
 }
 
-fn cli_command(program: &Path) -> tokio::process::Command {
-    let ext = program
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if cfg!(windows) && (ext == "cmd" || ext == "bat") {
-        let mut cmd = tokio::process::Command::new("cmd");
-        cmd.arg("/C").arg(program);
-        cmd
+/// Quote one argument for a `cmd.exe /C` command line. Callers only pass fixed,
+/// non-interactive subcommand tokens (prompts travel over stdin), but keep this
+/// safe for future flags that contain spaces or shell metacharacters.
+fn quote_cmd_arg(arg: &str) -> String {
+    let needs_quotes = arg.is_empty()
+        || arg.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(c, '"' | '&' | '|' | '<' | '>' | '(' | ')' | '^' | '%' | '!')
+        });
+    if !needs_quotes {
+        arg.to_string()
     } else {
-        tokio::process::Command::new(program)
+        format!("\"{}\"", arg.replace('"', "\\\""))
     }
+}
+
+/// Build the full command line passed to `cmd.exe /D /S /C` for `.cmd`/`.bat`
+/// shims. The outer quote pair is the documented `/S /C` convention so the
+/// quoted program path (which may contain spaces) is preserved.
+fn build_cmd_script_command_line(program: &Path, args: &[&str]) -> String {
+    let mut line = String::from("\"\"");
+    line.push_str(&program.to_string_lossy());
+    line.push('"');
+    for arg in args {
+        line.push(' ');
+        line.push_str(&quote_cmd_arg(arg));
+    }
+    line.push('"');
+    line
+}
+
+fn apply_no_window(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+fn cli_command(resolved: &ResolvedCli, args: &[&str]) -> tokio::process::Command {
+    let mut cmd = match resolved.kind {
+        CliKind::CmdScript => {
+            let mut cmd = tokio::process::Command::new("cmd.exe");
+            cmd.arg("/D").arg("/S").arg("/C");
+            #[cfg(windows)]
+            cmd.raw_arg(build_cmd_script_command_line(&resolved.path, args));
+            #[cfg(not(windows))]
+            cmd.args(args);
+            cmd
+        }
+        CliKind::PowerShellScript => {
+            let mut cmd = tokio::process::Command::new("powershell.exe");
+            cmd.arg("-NoProfile")
+                .arg("-NonInteractive")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-File")
+                .arg(&resolved.path)
+                .args(args);
+            cmd
+        }
+        CliKind::Direct => {
+            let mut cmd = tokio::process::Command::new(&resolved.path);
+            cmd.args(args);
+            cmd
+        }
+    };
+    apply_no_window(&mut cmd);
+    cmd
 }
 
 fn build_cli_prompt(request: &ProviderRequest, intro: &str) -> String {
@@ -397,15 +635,17 @@ impl ProviderAdapter for EchoProvider {
 
 pub struct OpenCodeProvider {
     command: String,
+    resolved: Option<ResolvedCli>,
 }
 
 impl OpenCodeProvider {
     pub fn new(command: String) -> Self {
-        Self { command }
+        let resolved = resolve_cli(&command);
+        Self { command, resolved }
     }
 
-    fn resolved(&self) -> Option<PathBuf> {
-        resolve_cli_command(&self.command)
+    fn resolved(&self) -> Option<&ResolvedCli> {
+        self.resolved.as_ref()
     }
 }
 
@@ -430,22 +670,36 @@ impl ProviderAdapter for OpenCodeProvider {
     }
 
     async fn send(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError> {
-        let program = self.resolved().ok_or_else(|| {
+        let program = self.resolved().cloned().ok_or_else(|| {
             ProviderError::Unavailable(format!(
-                "perintah '{}' tidak ditemukan. Pasang OpenCode atau atur providers.opencode_command.",
+                "perintah '{}' tidak ditemukan atau bukan executable Windows yang valid. Pasang OpenCode atau atur providers.opencode_command.",
                 self.command
             ))
         })?;
         let prompt = build_cli_prompt(&request, "Riwayat percakapan (dari Iris):");
-        let mut cmd = cli_command(&program);
-        cmd.arg("run").arg(&prompt).kill_on_drop(true);
-        if let Some(ws) = &request.workspace {
+        // Prompt dikirim lewat stdin (bukan argumen command line) agar aman untuk
+        // prompt multi-baris, karakter shell, dan batas panjang command line Windows.
+        let mut cmd = cli_command(&program, &["run"]);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(ws) = external_workspace(&request) {
             cmd.current_dir(ws);
         }
-        let output = tokio::time::timeout(CLI_TIMEOUT, cmd.output())
-            .await
-            .map_err(|_| ProviderError::Timeout)?
-            .map_err(ProviderError::Io)?;
+        let mut child = cmd.spawn().map_err(ProviderError::Io)?;
+        let mut stdin = child.stdin.take().ok_or_else(|| {
+            ProviderError::Command("gagal membuka stdin untuk opencode run".to_string())
+        })?;
+        let output = tokio::time::timeout(CLI_TIMEOUT, async move {
+            stdin.write_all(prompt.as_bytes()).await?;
+            stdin.shutdown().await?;
+            drop(stdin);
+            child.wait_with_output().await
+        })
+        .await
+        .map_err(|_| ProviderError::Timeout)?
+        .map_err(ProviderError::Io)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(ProviderError::Command(format!(
@@ -475,15 +729,17 @@ impl ProviderAdapter for OpenCodeProvider {
 
 pub struct CodexProvider {
     command: String,
+    resolved: Option<ResolvedCli>,
 }
 
 impl CodexProvider {
     pub fn new(command: String) -> Self {
-        Self { command }
+        let resolved = resolve_cli(&command);
+        Self { command, resolved }
     }
 
-    fn resolved(&self) -> Option<PathBuf> {
-        resolve_cli_command(&self.command)
+    fn resolved(&self) -> Option<&ResolvedCli> {
+        self.resolved.as_ref()
     }
 }
 
@@ -589,26 +845,30 @@ impl ProviderAdapter for CodexProvider {
     }
 
     async fn send(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError> {
-        let program = self.resolved().ok_or_else(|| {
+        let program = self.resolved().cloned().ok_or_else(|| {
             ProviderError::Unavailable(format!(
-                "perintah '{}' tidak ditemukan. Pasang Codex CLI atau atur providers.codex_command.",
+                "perintah '{}' tidak ditemukan atau bukan executable Windows yang valid. Pasang Codex CLI atau atur providers.codex_command.",
                 self.command
             ))
         })?;
         let prompt = build_cli_prompt(&request, "Riwayat percakapan (dari Iris):");
-        let mut cmd = cli_command(&program);
-        cmd.arg("exec")
-            .arg("--json")
-            .arg("--ephemeral")
-            .arg("--skip-git-repo-check")
-            .arg("--sandbox")
-            .arg("read-only")
-            .arg("-")
-            .stdin(Stdio::piped())
+        let mut cmd = cli_command(
+            &program,
+            &[
+                "exec",
+                "--json",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "-",
+            ],
+        );
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(ws) = &request.workspace {
+        if let Some(ws) = external_workspace(&request) {
             cmd.current_dir(ws);
         }
         let mut child = cmd.spawn().map_err(ProviderError::Io)?;
@@ -956,6 +1216,7 @@ mod tests {
             model: None,
             system_prompt: None,
             workspace: None,
+            workspace_roots: Vec::new(),
         }
     }
 
@@ -964,6 +1225,119 @@ mod tests {
         let provider = EchoProvider;
         let resp = provider.send(echo_request()).await.unwrap();
         assert!(resp.content.contains("halo iris"));
+    }
+
+    #[test]
+    fn external_workspace_prefers_root_mentioned_in_conversation() {
+        let primary = PathBuf::from(r"C:\Users\demo\AppData\Roaming\Iris\workspace");
+        let coding = PathBuf::from(r"C:\Coding");
+        let mut request = echo_request();
+        request.workspace = Some(primary.clone());
+        request.workspace_roots = vec![primary.clone(), coding.clone()];
+        request.messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "tolong cek file di c:\\coding\\iris\\README.md".to_string(),
+        }];
+        assert_eq!(external_workspace(&request), Some(coding));
+
+        request.messages[0].content = "halo tanpa path".to_string();
+        assert_eq!(external_workspace(&request), Some(primary));
+    }
+
+    #[cfg(windows)]
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "iris-providers-test {tag} {}",
+            iris_common::new_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolver_skips_posix_shims_and_picks_cmd_wrapper() {
+        let dir = temp_test_dir("npm-shim");
+        // Simulate an npm global bin directory: extensionless sh shim first,
+        // then the .cmd wrapper and .ps1 shim.
+        std::fs::write(dir.join("opencode"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("opencode.cmd"), "@echo off\r\necho ok\r\n").unwrap();
+        std::fs::write(dir.join("opencode.ps1"), "Write-Output ok\n").unwrap();
+
+        let dirs = vec![dir.clone()];
+        let exts: Vec<String> = [".com", ".exe", ".bat", ".cmd"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let resolved = resolve_in_dirs("opencode", &dirs, &exts).unwrap();
+        assert_eq!(resolved.path, dir.join("opencode.cmd"));
+        assert_eq!(resolved.kind, CliKind::CmdScript);
+        // Extensionless shim must never be selected directly.
+        assert!(classify_executable(&dir.join("opencode")).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolver_prefers_exe_over_cmd_and_reads_pathext_order() {
+        let dir = temp_test_dir("exe-over-cmd");
+        std::fs::write(dir.join("opencode.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(dir.join("opencode.exe"), b"MZfake-pe").unwrap();
+
+        let dirs = vec![dir.clone()];
+        // parse_pathext reorders native binaries ahead of cmd/bat shims.
+        let exts = parse_pathext(Some(OsStr::new(".CMD;.EXE")));
+        assert_eq!(exts, vec![".exe", ".cmd"]);
+        let resolved = resolve_in_dirs("opencode", &dirs, &exts).unwrap();
+        assert_eq!(resolved.path, dir.join("opencode.exe"));
+        assert_eq!(resolved.kind, CliKind::Direct);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolver_accepts_explicit_cmd_path_but_rejects_extensionless_script() {
+        let dir = temp_test_dir("explicit-path");
+        let shim = dir.join("opencode");
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+        let cmd = dir.join("opencode.cmd");
+        std::fs::write(&cmd, "@echo off\r\n").unwrap();
+        assert!(resolve_cli(&shim.to_string_lossy()).is_none());
+        let resolved = resolve_cli(&cmd.to_string_lossy()).unwrap();
+        assert_eq!(resolved.kind, CliKind::CmdScript);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_wrapper_runs_with_quoted_path_and_stdin_prompt() {
+        let dir = temp_test_dir("cmd wrapper");
+        let script = dir.join("echo.cmd");
+        // `more` echoes stdin verbatim to stdout.
+        std::fs::write(&script, "@echo off\r\nmore\r\n").unwrap();
+        let resolved = ResolvedCli {
+            path: script,
+            kind: CliKind::CmdScript,
+        };
+        let mut cmd = cli_command(&resolved, &["run"]);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"baris satu\nbaris dua\n").await.unwrap();
+        stdin.shutdown().await.unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("baris satu"));
+        assert!(stdout.contains("baris dua"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1050,6 +1424,7 @@ mod tests {
             model: None,
             system_prompt: Some("jadilah asisten".to_string()),
             workspace: None,
+            workspace_roots: Vec::new(),
         };
         let body = build_gemini_body(&request);
         assert_eq!(body["contents"][0]["role"], "user");
@@ -1190,6 +1565,7 @@ mod tests {
             model: None,
             system_prompt: Some("jawab singkat".to_string()),
             workspace: None,
+            workspace_roots: Vec::new(),
         };
         let response = provider.send(request).await.unwrap();
         assert_eq!(response.content, "Halo dari mock Gemini");

@@ -52,6 +52,7 @@ fn dispatch_pipe_request(core: &IrisCore, request: &Value) -> anyhow::Result<Val
                 "workspace_roots": core.workspace_roots().iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             }))
         }
+        "shutdown" => Ok(json!({ "shutting_down": true })),
         "events" => {
             let limit = request
                 .get("limit")
@@ -85,8 +86,11 @@ pub async fn run_daemon(core: Arc<IrisCore>) -> anyhow::Result<()> {
             }
         }
     });
-    iris_platform::serve_pipe(&pipe_name, move |request| {
-        handle_pipe_request(&core, request)
+    iris_platform::serve_pipe_until(&pipe_name, move |request| {
+        let wants_shutdown = request.get("cmd").and_then(Value::as_str) == Some("shutdown");
+        let response = handle_pipe_request(&core, request);
+        let accepted = response.get("ok").and_then(Value::as_bool) == Some(true);
+        (response, wants_shutdown && accepted)
     })
     .await
 }

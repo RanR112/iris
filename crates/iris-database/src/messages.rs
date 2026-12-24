@@ -121,6 +121,53 @@ impl Database {
         Ok(out)
     }
 
+    /// Return one chronological page of messages plus the conversation's total
+    /// message count. `from_start = true` pages from the oldest message;
+    /// otherwise pages from the newest message (both in chronological order).
+    pub fn list_messages_window(
+        &self,
+        conversation_id: &str,
+        limit: usize,
+        offset: usize,
+        from_start: bool,
+    ) -> Result<(Vec<Message>, usize)> {
+        let conn = self.lock();
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1",
+            params![conversation_id],
+            |row| row.get(0),
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+        let mut out = Vec::new();
+        if from_start {
+            let mut stmt = conn.prepare(
+                "SELECT * FROM messages
+                 WHERE conversation_id = ?1
+                 ORDER BY created_at ASC, rowid ASC
+                 LIMIT ?2 OFFSET ?3",
+            )?;
+            let rows = stmt.query_map(params![conversation_id, limit, offset], row_to_message)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT * FROM (
+                    SELECT *, rowid AS _iris_rowid FROM messages
+                    WHERE conversation_id = ?1
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?2 OFFSET ?3
+                 ) ORDER BY created_at ASC, _iris_rowid ASC",
+            )?;
+            let rows = stmt.query_map(params![conversation_id, limit, offset], row_to_message)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok((out, usize::try_from(total).unwrap_or(0)))
+    }
+
     /// Case-insensitive substring search across message content, newest first.
     pub fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<Message>> {
         let conn = self.lock();

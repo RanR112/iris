@@ -341,6 +341,12 @@ async fn execute_job(server: &IrisMcpServer, job: &RelayJob) -> JobOutcome {
 ///   `IRIS_RELAY_ACTIVE_POLL_MS` (default 300, min 100),
 ///   `IRIS_RELAY_ACTIVE_WINDOW_MS` (default 30000)
 pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Result<()> {
+    let Some(_instance) =
+        iris_platform::try_acquire_single_instance("Local\\IrisBridgeRelayWorker")?
+    else {
+        tracing::info!("worker relay lain sudah berjalan; proses ini keluar");
+        return Ok(());
+    };
     let raw_url = url_override
         .or_else(|| std::env::var("IRIS_RELAY_URL").ok())
         .ok_or_else(|| {
@@ -361,19 +367,55 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
         .build()
         .context("membuat HTTP client untuk relay")?;
     let server = IrisMcpServer::new(Arc::clone(&core));
+    let control_pipe = format!("{}_relay", core.config().bridge.pipe_name);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    {
+        let control_pipe = control_pipe.clone();
+        tokio::spawn(async move {
+            let result = iris_platform::serve_pipe_until(&control_pipe, move |request| {
+                let wants_shutdown = request.get("cmd").and_then(Value::as_str) == Some("shutdown");
+                if wants_shutdown {
+                    let _ = shutdown_tx.send(true);
+                    (
+                        json!({ "ok": true, "data": { "shutting_down": true } }),
+                        true,
+                    )
+                } else {
+                    (json!({ "ok": false, "error": "unknown command" }), false)
+                }
+            })
+            .await;
+            if let Err(err) = result {
+                tracing::debug!(error = %err, "control pipe relay berhenti");
+            }
+        });
+    }
     let mut recent = RecentOutcomes::new();
     let mut active_until = Instant::now() + Duration::from_millis(active_window_ms);
     let mut error_streak: u32 = 0;
 
     tracing::info!(
         relay_url = %base_url,
+        control_pipe = %control_pipe,
         idle_poll_ms = idle_ms,
         active_poll_ms = active_ms,
         "Iris remote relay worker aktif (hanya koneksi keluar)"
     );
 
     loop {
-        match poll_job(&client, &base_url, &token).await {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        let polled = tokio::select! {
+            result = poll_job(&client, &base_url, &token) => result,
+            changed = shutdown_rx.changed() => {
+                if changed.is_ok() && *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+        };
+        match polled {
             Ok(Some(job)) => {
                 error_streak = 0;
                 active_until = Instant::now() + Duration::from_millis(active_window_ms);
@@ -421,7 +463,9 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
                 } else {
                     idle_ms
                 };
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if wait_or_shutdown(delay_ms, &mut shutdown_rx).await {
+                    break;
+                }
             }
             Err(RelayRequestError::Unauthorized) => {
                 bail!(
@@ -437,9 +481,20 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
                     retry_in_ms = delay_ms,
                     "poll relay gagal; mencoba lagi"
                 );
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if wait_or_shutdown(delay_ms, &mut shutdown_rx).await {
+                    break;
+                }
             }
         }
+    }
+    tracing::info!("relay worker berhenti atas permintaan shutdown");
+    Ok(())
+}
+
+async fn wait_or_shutdown(ms: u64, shutdown_rx: &mut tokio::sync::watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_millis(ms)) => *shutdown_rx.borrow(),
+        changed = shutdown_rx.changed() => changed.is_ok() && *shutdown_rx.borrow(),
     }
 }
 

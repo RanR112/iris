@@ -113,7 +113,7 @@ Setelah deploy, cek health dan pastikan endpoint MCP tanpa token mengembalikan `
 
 ```powershell
 Invoke-RestMethod https://<project-anda>.vercel.app/api/health
-# { ok = True; service = iris-remote-mcp; version = 0.2.0 }
+# { ok = True; service = iris-remote-mcp; version = 0.3.0 }
 ```
 
 Jika health sudah `200` tetapi MCP mengembalikan `500` dengan body `{"error":"relay_misconfigured"}`, periksa nama environment variable Upstash (termasuk prefix proyek seperti `IRIS_KV_REST_API_URL`).

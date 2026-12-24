@@ -199,8 +199,21 @@ def main() -> int:
         assert msg2["created"] is False and msg2["message"]["id"] == msg1["message"]["id"]
         print("append_message idempotent ok")
 
-        messages = client.call_tool("get_messages", {"conversation_id": conv_id})["messages"]
-        assert len(messages) == 2, messages
+        messages = client.call_tool("get_messages", {"conversation_id": conv_id})
+        assert len(messages["messages"]) == 2, messages
+        assert messages["total"] == 2 and messages["has_more"] is False, messages
+        head = client.call_tool(
+            "get_messages",
+            {"conversation_id": conv_id, "limit": 1, "offset": 0, "from_start": True},
+        )
+        assert [m["content"] for m in head["messages"]] == ["hello from claude e2e"], head
+        assert head["total"] == 2 and head["has_more"] is True, head
+        tail = client.call_tool(
+            "get_messages",
+            {"conversation_id": conv_id, "limit": 1, "offset": 0, "from_start": False},
+        )
+        assert [m["content"] for m in tail["messages"]] == ["second shared message"], tail
+        print("get_messages head/tail pagination ok")
         summarized = client.call_tool("summarize_conversation", {"conversation_id": conv_id})
         assert "Ringkasan" in summarized["summary"], summarized
         print("summarize_conversation ok")

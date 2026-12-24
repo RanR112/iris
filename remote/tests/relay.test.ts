@@ -282,7 +282,7 @@ describe("HTTP API", () => {
     assert.deepEqual(await health.json(), {
       ok: true,
       service: "iris-remote-mcp",
-      version: "0.2.0",
+      version: "0.3.0",
     });
     const healthPost = await router(
       new Request("http://localhost/api/health", { method: "POST" }),
@@ -386,7 +386,7 @@ describe("HTTP API", () => {
 
     const init = await client.initialize();
     assert.equal(init.protocolVersion, "2025-11-25");
-    assert.deepEqual(init.serverInfo, { name: "iris-remote-mcp", version: "0.2.0" });
+    assert.deepEqual(init.serverInfo, { name: "iris-remote-mcp", version: "0.3.0" });
 
     const tools = await client.listTools();
     assert.deepEqual(

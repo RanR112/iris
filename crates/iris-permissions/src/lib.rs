@@ -225,4 +225,36 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn multiple_workspace_roots_allow_each_configured_root() {
+        let base =
+            std::env::temp_dir().join(format!("iris_perm_multi_{}", iris_common::new_id("t")));
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let cfg = IrisConfig {
+            workspace: iris_common::WorkspaceConfig {
+                roots: vec![
+                    first.to_string_lossy().to_string(),
+                    second.to_string_lossy().to_string(),
+                ],
+            },
+            permissions: PermissionConfig::default(),
+            ..Default::default()
+        };
+        let mgr = PermissionManager::from_config(&cfg).unwrap();
+        assert_eq!(mgr.workspace_roots().len(), 2);
+        let inside_first = mgr.validate_path(&first.join("a.txt")).unwrap();
+        let inside_second = mgr
+            .validate_path(&second.join("nested").join("b.txt"))
+            .unwrap();
+        let first_canon = std::fs::canonicalize(&first).unwrap();
+        let second_canon = std::fs::canonicalize(&second).unwrap();
+        assert!(inside_first.starts_with(first_canon));
+        assert!(inside_second.starts_with(second_canon));
+        assert!(mgr.validate_path(&base.join("outside.txt")).is_err());
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

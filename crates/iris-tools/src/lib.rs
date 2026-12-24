@@ -233,7 +233,7 @@ impl Tool for ListDirTool {
             risk: RiskLevel::Low,
             parameters: json!({
                 "type": "object",
-                "properties": { "path": { "type": "string", "description": "Directory path; defaults to workspace root" } }
+                "properties": { "path": { "type": "string", "description": "Directory path; defaults to the first workspace root" } }
             }),
         }
     }
@@ -284,7 +284,7 @@ impl Tool for SearchFilesTool {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
-                    "path": { "type": "string", "description": "Directory to search; defaults to workspace root" },
+                    "path": { "type": "string", "description": "Directory to search; defaults to the first workspace root" },
                     "max_results": { "type": "integer", "description": "Default 50" }
                 },
                 "required": ["query"]
@@ -619,7 +619,7 @@ impl Tool for GitStatusTool {
             risk: RiskLevel::Low,
             parameters: json!({
                 "type": "object",
-                "properties": { "repo_path": { "type": "string", "description": "Defaults to workspace root" } }
+                "properties": { "repo_path": { "type": "string", "description": "Defaults to the first workspace root" } }
             }),
         }
     }

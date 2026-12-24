@@ -83,6 +83,9 @@ impl Default for ProvidersConfig {
 pub struct BridgeConfig {
     pub pipe_name: String,
     pub autostart: bool,
+    /// Base URL of the remote Vercel relay used by Claude/MCP clients.
+    /// Empty disables the relay worker auto-start.
+    pub relay_url: String,
 }
 
 impl Default for BridgeConfig {
@@ -90,6 +93,7 @@ impl Default for BridgeConfig {
         Self {
             pipe_name: "iris_bridge".to_string(),
             autostart: false,
+            relay_url: String::new(),
         }
     }
 }

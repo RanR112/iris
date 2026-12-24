@@ -7,10 +7,11 @@ Iris berjalan sebagai aplikasi user biasa di Windows dan menyimpan data di profi
 ## Kontrol yang Sudah Ada
 
 1. **Workspace allowlist**
-   - Root workspace berasal dari `config.toml` (`workspace.roots`), default `<data_dir>\workspace`.
+   - Root workspace berasal dari `config.toml` (`workspace.roots`), default `<data_dir>\workspace`. Semua root yang terdaftar diizinkan; path relatif dan default tool memakai root pertama, sedangkan root lain diakses dengan path absolut.
    - Setiap tool filesystem/git/terminal yang menerima path wajib lolos `PermissionManager::validate_path`.
    - Path dengan komponen `..` ditolak (`PathTraversal`); path yang ada di-canonicalize; path baru memvalidasi ancestor terdekat; hasil akhir harus berada di bawah root yang diizinkan (termasuk pemeriksaan symlink/reparse point).
    - Tool PowerShell dan git berjalan dengan `current_dir` di dalam root workspace; argumen git (`status`, `diff`, `commit`) dibentuk sebagai argumen proses, bukan shell string bebas.
+   - Provider runtime eksternal (OpenCode/Codex) menerima seluruh daftar root di system prompt; `current_dir` dipilih ke root yang disebut di percakapan (fallback root pertama).
 
 2. **Permission policy terpusat**
    - Kategori tool: `filesystem_read`, `filesystem_write`, `terminal`, `git_read`, `git_write`, `browser`, `desktop`.

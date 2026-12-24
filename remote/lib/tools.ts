@@ -85,15 +85,28 @@ export const irisTools: IrisToolDefinition[] = [
     name: "get_messages",
     title: "Get Messages",
     description:
-      "Get messages of a conversation in chronological order, bounded by limit (newest messages, default 50, max 200).",
+      "Get one chronological page of messages plus the total message count. Use from_start=true with offset to page from the oldest message, or from_start=false with offset to page from the newest message. Returned messages are always chronological; limit defaults to 50 and maxes at 200.",
     inputSchema: z.object({
       conversation_id: z.string().min(1),
       limit: z
         .number()
         .int()
         .min(1)
+        .max(200)
         .optional()
-        .describe("Number of newest messages to return, default 50, max 200."),
+        .describe("Number of messages to return, default 50, max 200."),
+      offset: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe("Number of messages to skip from the selected end, default 0."),
+      from_start: z
+        .boolean()
+        .optional()
+        .describe(
+          "True to page from the oldest message; false/omitted to page from the newest. Returned messages are always chronological.",
+        ),
     }),
   },
   {

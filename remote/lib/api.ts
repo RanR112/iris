@@ -6,7 +6,7 @@ import { relayTtls } from "./store.js";
 import { SERVER_INSTRUCTIONS, irisTools } from "./tools.js";
 
 const SERVICE_NAME = "iris-remote-mcp";
-const SERVICE_VERSION = "0.2.0";
+const SERVICE_VERSION = "0.3.0";
 const MAX_WORKER_BODY_BYTES = 512 * 1024;
 const JOB_ID_PATTERN = /^[A-Za-z0-9_-]{8,96}$/;
 

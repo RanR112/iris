@@ -69,26 +69,41 @@ Cincin dengan satu node/lubang yang terhubung ke inti melalui jembatan singkat, 
 
 ## 4. Palet Warna
 
-Warna utama harus konsisten dengan tema aplikasi di `crates/iris-ui/src/theme.rs`:
+Warna utama harus konsisten dengan tema aplikasi **Iris Bloom** di `crates/iris-ui/src/theme.rs`:
 
-| Peran | Nama | Hex | RGB | Pemakaian logo |
+| Peran | Token `theme.rs` | Hex | RGB | Pemakaian |
 |---|---|---|---|---|
-| Latar utama | Deep Space | `#0F1219` | `15, 18, 25` | Tile app icon, background dark |
-| Permukaan | Surface | `#1B212D` | `27, 33, 45` | Lapisan dalam tile (opsional) |
-| Aksen utama | Iris Indigo | `#708CFF` | `112, 140, 255` | Cincin luar / bentuk utama |
-| Aksen terang | Signal Cyan | `#38BDF8` | `56, 189, 248` | Cincin dalam / highlight |
-| Teks terang | Cloud White | `#E6EAF2` | `230, 234, 242` | Pupil, wordmark di latar gelap |
-| Teks sekunder | Muted Slate | `#8F9AAD` | `143, 154, 173` | Descriptor/tagline (opsional) |
-| Sukses (UI) | Success | `#4CC38A` | `76, 195, 138` | Jangan dipakai di logo utama |
-| Peringatan (UI) | Warning | `#F2B84B` | `242, 184, 75` | Jangan dipakai di logo utama |
-| Bahaya (UI) | Danger | `#F06A6A` | `240, 106, 106` | Jangan dipakai di logo utama |
+| Sidebar | `SIDEBAR_BG` | `#0B0A14` | `11, 10, 20` | Sidebar (paling gelap) |
+| Latar utama | `BG` | `#100F1C` | `16, 15, 28` | Area utama |
+| Permukaan | `SURFACE` | `#171527` | `23, 21, 39` | Kartu |
+| Permukaan hover/aktif | `SURFACE_ALT` | `#201D36` | `32, 29, 54` | Hover, item aktif, popup |
+| Field | `INPUT_BG` | `#0D0C18` | `13, 12, 24` | Field |
+| Pemisah halus | `BORDER_SUBTLE` | `#252238` | `37, 34, 56` | Pemisah, tepi kartu |
+| Tepi field/popup | `BORDER` | `#35314F` | `53, 49, 79` | Tepi field dan popup |
+| Teks utama | `TEXT` | `#ECEAF8` | `236, 234, 248` | Teks utama |
+| Teks sekunder | `MUTED` | `#A3A0BF` | `163, 160, 191` | Teks sekunder |
+| Metadata | `FAINT` | `#8A87A8` | `138, 135, 168` | Metadata |
+| Aksen teks/ikon | `ACCENT` | `#A996FF` | `169, 150, 255` | Teks/ikon aksen, fokus, indikator aktif |
+| Tombol utama | `ACCENT_FILL` | `#6A4BE8` | `106, 75, 232` | Tombol utama, teks putih (kontras 5.55:1) |
+| Seleksi | `ACCENT_SOFT` | `#241E4A` | `36, 30, 74` | Seleksi |
+| Emas status MCP | `GOLD` | `#F0CC6A` | `240, 204, 106` | Status "Dibagikan ke MCP" saja |
+| Peran Tool | `ORCHID` | `#D095F0` | `208, 149, 240` | Peran Tool |
+| Tautan | `INFO` | `#5AA2F5` | `90, 162, 245` | Tautan |
+| Sukses | `SUCCESS` | `#4CC38A` | `76, 195, 138` | Sukses |
+| Peringatan | `WARNING` | `#F29D4B` | `242, 157, 75` | Peringatan (oranye, agar beda dari emas) |
+| Bahaya | `DANGER` | `#F06A6A` | `240, 106, 106` | Error, risiko tinggi |
+| Bubble pengguna | `USER_BUBBLE` | `#241E4A` | `36, 30, 74` | Pesan pengguna |
+| Teks di atas aksen | `ON_ACCENT` | `#FFFFFF` | `255, 255, 255` | Teks/ikon di atas `ACCENT_FILL` |
+| Latar sukses redup | `SUCCESS_SOFT` | `#1A382E` | `26, 56, 46` | Permukaan persetujuan |
+| Latar bahaya redup | `DANGER_SOFT` | `#361D26` | `54, 29, 38` | Banner error dan aksi destruktif |
+| Backdrop modal | `BACKDROP` | `#000000A0` | `0, 0, 0, 160` | Latar digelapkan di belakang modal |
 
 Aturan warna:
 
-- Logo utama cukup memakai **2–3 warna** (navy, indigo, cyan/putih). Warna status UI tidak perlu masuk logo.
-- Gradasi indigo → cyan diperbolehkan tipis dan halus; sediakan versi flat satu warna untuk favicon/tray/monochrome.
-- Kontras teks/ikon terhadap latar harus kuat; hindari cyan di atas putih tanpa garis/outline yang cukup.
-- Jika palet tema berubah, perbarui `crates/iris-ui/src/theme.rs` dan aset logo bersamaan.
+- Logo utama tetap memakai aset resmi `resources/icons/iris-logo.png` / `iris.ico` dengan **2–3 warna inti** (navy, biru-ungu/anggrek, emas). Warna status UI tidak perlu masuk logo.
+- Gradasi tipis dan halus diperbolehkan; sediakan versi flat satu warna untuk favicon/tray/monochrome.
+- Kontras teks/ikon terhadap latar harus kuat; hindari aksen terang di atas putih tanpa garis/outline yang cukup.
+- Jika palet tema berubah, perbarui `crates/iris-ui/src/theme.rs` dan tabel ini bersamaan; aset logo resmi tetap menjadi sumber identitas visual.
 
 ---
 
@@ -215,7 +230,7 @@ resources/icons/
 - [ ] Bentuk tetap kuat dalam **1 warna hitam/putih**.
 - [ ] Kontras baik di latar gelap (`#0F1219`) dan terang (`#F5F7FB`).
 - [ ] Tidak memakai bola mata realistis, bunga, robot, atau ikon AI generik.
-- [ ] Warna selaras dengan `theme.rs` (indigo `#708CFF`, cyan `#38BDF8`, navy `#0F1219`, off-white `#E6EAF2`).
+- [ ] Warna selaras dengan `theme.rs` (Iris Bloom: aksen `#A996FF`, tombol utama `#6A4BE8`, emas `#F0CC6A`, latar `#100F1C`, teks `#ECEAF8`).
 - [ ] Master SVG rapi (layer/group bernama, path bersih, tanpa elemen tersembunyi).
 - [ ] Ekspor PNG bersih dengan latar transparan untuk simbol.
 - [ ] ICO berisi minimal 16, 24, 32, 48, 64, 128, 256 px.
@@ -225,4 +240,4 @@ resources/icons/
 
 ---
 
-**Status:** Diimplementasikan pada v0.2.0 dengan aset resmi `resources/icons/iris-logo.png` dan `resources/icons/iris.ico` (logo bunga iris + orbit emas yang disediakan pemilik proyek). Integrasi mencakup sidebar/welcome UI, tray icon, window/taskbar icon, resource `Iris.exe` + `iris-bridge.exe`, MSI/shortcut Start Menu, dan `ARPPRODUCTICON`. Placeholder tray prosedural sudah dihapus.
+**Status:** Diimplementasikan pada v0.2.0 dengan aset resmi `resources/icons/iris-logo.png` dan `resources/icons/iris.ico` (logo bunga iris + orbit emas yang disediakan pemilik proyek), lalu disempurnakan pada v0.3.0 bersama redesign UI **Iris Bloom**. Integrasi mencakup sidebar/welcome UI, tray icon, window/taskbar icon, resource `Iris.exe` + `iris-bridge.exe`, MSI/shortcut Start Menu, dan `ARPPRODUCTICON`. Placeholder tray prosedural sudah dihapus.
