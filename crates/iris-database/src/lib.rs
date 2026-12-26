@@ -7,6 +7,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub mod approvals;
+pub mod claude_profiles;
 pub mod conversations;
 pub mod events;
 pub mod memory;
@@ -38,6 +39,14 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         2,
         include_str!("../../../migrations/0002_provider_usage.sql"),
+    ),
+    (
+        3,
+        include_str!("../../../migrations/0003_chat_view_mode.sql"),
+    ),
+    (
+        4,
+        include_str!("../../../migrations/0004_claude_chrome_profiles.sql"),
     ),
 ];
 
@@ -131,8 +140,9 @@ impl Database {
 
 mod conversions {
     use iris_common::{
-        Approval, ApprovalStatus, BridgeEvent, Conversation, EventStatus, MemoryItem, MemoryScope,
-        Message, ProviderAccount, ProviderDescriptor, Role, ToolExecution, ToolExecutionStatus,
+        Approval, ApprovalStatus, BridgeEvent, ChatViewMode, Conversation, EventStatus, MemoryItem,
+        MemoryScope, Message, ProviderAccount, ProviderDescriptor, Role, ToolExecution,
+        ToolExecutionStatus,
     };
     use rusqlite::Row;
     use serde_json::Value;
@@ -142,12 +152,17 @@ mod conversions {
     }
 
     pub(crate) fn row_to_conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
+        let view_mode: Option<String> = row.get("view_mode")?;
         Ok(Conversation {
             id: row.get("id")?,
             title: row.get("title")?,
             source: row.get("source")?,
             status: row.get("status")?,
             summary: row.get("summary")?,
+            view_mode: view_mode
+                .as_deref()
+                .and_then(ChatViewMode::parse)
+                .unwrap_or_default(),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })

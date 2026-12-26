@@ -242,7 +242,7 @@ test(
       const summarized = await call("summarize_conversation", {
         conversation_id: convId,
       });
-      assert.match(String(summarized.summary), /Ringkasan/);
+      assert.match(String(summarized.summary), /Summary/);
 
       // 6. link_conversation.
       const linked = await call("link_conversation", {
@@ -370,7 +370,7 @@ test(
 
       assert.equal(getWorkerExit(), null, "worker must stay running");
       assert.ok(
-        stderr.includes("job relay selesai"),
+        stderr.includes("relay job finished"),
         `expected worker job logs; stderr=${stderr.slice(-2000)}`,
       );
       assert.ok(!stderr.includes("panicked at"), `worker panicked: ${stderr.slice(-3000)}`);

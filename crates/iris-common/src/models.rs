@@ -31,6 +31,78 @@ impl Role {
     }
 }
 
+/// Fixed slots for the four Claude-in-Chrome accounts. The number is assigned
+/// once and never shifted when Chrome profile order changes later.
+pub const CLAUDE_ACCOUNT_SLOTS: [u8; 4] = [1, 2, 3, 4];
+
+/// Reserved provider/account ids for read-only Claude-in-Chrome panels.
+pub fn claude_account_id(slot: u8) -> Option<&'static str> {
+    match slot {
+        1 => Some("claude-1"),
+        2 => Some("claude-2"),
+        3 => Some("claude-3"),
+        4 => Some("claude-4"),
+        _ => None,
+    }
+}
+
+pub fn is_claude_account_id(value: &str) -> bool {
+    matches!(value, "claude-1" | "claude-2" | "claude-3" | "claude-4")
+}
+
+/// Display label for a reserved Claude account id (`claude-2` -> `Claude 2`).
+pub fn claude_panel_label(value: &str) -> Option<&'static str> {
+    match value {
+        "claude-1" => Some("Claude 1"),
+        "claude-2" => Some("Claude 2"),
+        "claude-3" => Some("Claude 3"),
+        "claude-4" => Some("Claude 4"),
+        _ => None,
+    }
+}
+
+/// True for provider keys that belong to the external, read-only Claude
+/// panels. These must never be used as routing/handoff/delegation targets.
+pub fn is_claude_panel_provider(value: &str) -> bool {
+    is_claude_account_id(value)
+}
+
+/// Manually selected pairing between a Chrome profile and a Claude slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeChromeProfileBinding {
+    pub slot: u8,
+    pub profile_key: String,
+    pub profile_name: String,
+    pub confirmed_at: i64,
+}
+
+/// How a chat conversation displays its messages in the desktop UI.
+/// This is presentation-only: providers always read the full history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatViewMode {
+    #[default]
+    Combined,
+    PerProvider,
+}
+
+impl ChatViewMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Combined => "combined",
+            Self::PerProvider => "per_provider",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "combined" => Some(Self::Combined),
+            "per_provider" => Some(Self::PerProvider),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
     pub id: String,
@@ -38,6 +110,8 @@ pub struct Conversation {
     pub source: String,
     pub status: String,
     pub summary: Option<String>,
+    #[serde(default)]
+    pub view_mode: ChatViewMode,
     pub created_at: i64,
     pub updated_at: i64,
 }

@@ -1,9 +1,7 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Label, Layout, Margin,
-    Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
+    Align, Align2, CornerRadius, CursorIcon, FontFamily, FontId, Label, Layout, Margin, Rect,
+    Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
-
-use iris_common::ProviderDescriptor;
 
 use crate::{icons, theme, widgets};
 
@@ -22,22 +20,15 @@ impl IrisApp {
             .active_id
             .as_deref()
             .is_some_and(|id| self.shared_id.as_deref() == Some(id));
-        let providers = self.providers.clone();
-        let selected_provider = self.selected_provider.clone();
         let is_chat = self.view == View::Chat;
         let has_active = self.active_id.is_some();
-        let selected_name = if selected_provider == "auto" {
-            "Auto (routing cerdas)".to_string()
-        } else {
-            providers
-                .iter()
-                .find(|p| p.id == selected_provider)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| selected_provider.clone())
-        };
-        let (dot_color, dot_tip) = provider_status(&providers, &selected_provider);
+        let current_mode = self
+            .active_id
+            .as_deref()
+            .map(|id| self.chat_mode(id))
+            .unwrap_or_default();
         let mut toggle_share = false;
-        let mut new_provider = selected_provider.clone();
+        let mut chosen_mode = None;
 
         let outer_rect = ui.max_rect();
         let content_rect =
@@ -50,43 +41,19 @@ impl IrisApp {
             |ui| {
                 ui.set_width(content_rect.width());
 
-                if is_chat {
-                    if has_active {
-                        if share_button(ui, is_shared).clicked() {
-                            toggle_share = true;
-                        }
-                        ui.add_space(theme::SP_2);
+                if is_chat && has_active {
+                    if share_button(ui, is_shared).clicked() {
+                        toggle_share = true;
                     }
-                    ui.allocate_ui_with_layout(
-                        vec2(280.0, 32.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new("Provider")
-                                    .size(theme::SMALL_SIZE)
-                                    .color(theme::MUTED),
-                            );
-                            icons::icon(ui, icons::Icon::Status, dot_color).on_hover_text(&dot_tip);
-                            egui::ComboBox::from_id_salt("provider_select")
-                                .selected_text(selected_name.clone())
-                                .width(190.0)
-                                .truncate()
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut new_provider,
-                                        "auto".to_string(),
-                                        "Auto (routing cerdas)".to_string(),
-                                    );
-                                    for provider in &providers {
-                                        ui.selectable_value(
-                                            &mut new_provider,
-                                            provider.id.clone(),
-                                            format!("{} · {}", provider.name, provider.status),
-                                        );
-                                    }
-                                });
-                        },
-                    );
+                    ui.add_space(theme::SP_2);
+                    let toggle_width = widgets::chat_mode_toggle_width(ui);
+                    chosen_mode = ui
+                        .allocate_ui_with_layout(
+                            vec2(toggle_width, 32.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| widgets::chat_mode_toggle(ui, current_mode),
+                        )
+                        .inner;
                 }
 
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -96,11 +63,7 @@ impl IrisApp {
                             .as_ref()
                             .map(|conversation| conversation.title.clone())
                             .unwrap_or_else(|| "Iris".to_string());
-                        let chip_text = if is_shared {
-                            "Dibagikan ke MCP"
-                        } else {
-                            "Lokal"
-                        };
+                        let chip_text = if is_shared { "Shared to MCP" } else { "Local" };
                         let chip_color = if is_shared { theme::GOLD } else { theme::MUTED };
                         let chip_width = ui
                             .painter()
@@ -132,16 +95,16 @@ impl IrisApp {
                             },
                         );
                         widgets::chip(ui, chip_text, chip_color).on_hover_text(if is_shared {
-                            "Dibagikan sebagai conversation aktif untuk MCP"
+                            "Shared as the active conversation for MCP"
                         } else {
-                            "Hanya tersimpan lokal di Iris"
+                            "Stored locally in Iris only"
                         });
                     } else {
                         let heading = match self.view {
-                            View::Tools => "Tools & Aktivitas",
-                            View::Memory => "Memori & Tautan",
-                            View::Search => "Pencarian Global",
-                            View::Settings => "Pengaturan",
+                            View::Tools => "Tools & Activity",
+                            View::Memory => "Memory & Links",
+                            View::Search => "Global Search",
+                            View::Settings => "Settings",
                             View::Chat => "Chat",
                         };
                         ui.add(
@@ -154,7 +117,7 @@ impl IrisApp {
                         );
                         ui.add(
                             Label::new(
-                                RichText::new("Semua aksi melewati permission manager yang sama")
+                                RichText::new("All actions go through the same permission manager")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::FAINT),
                             )
@@ -171,34 +134,8 @@ impl IrisApp {
             Stroke::new(1.0, theme::BORDER_SUBTLE),
         );
 
-        if new_provider != self.selected_provider {
-            let previous = self.selected_provider.clone();
-            self.selected_provider = new_provider.clone();
-            if previous != "auto"
-                && new_provider != "auto"
-                && !self.messages.is_empty()
-                && let Some(id) = self.active_id.clone()
-            {
-                let ready = self
-                    .providers
-                    .iter()
-                    .any(|p| p.id == new_provider && p.status == "ready");
-                if ready {
-                    match self.core.handoff_conversation(
-                        &id,
-                        &new_provider,
-                        Some("Provider dipilih lewat Iris Desktop"),
-                    ) {
-                        Ok(outcome) => self.set_notice(format!(
-                            "Handoff {} → {} tercatat (event {}).",
-                            outcome.from_provider.as_deref().unwrap_or("?"),
-                            outcome.to_provider,
-                            outcome.event_id
-                        )),
-                        Err(e) => self.set_error(e),
-                    }
-                }
-            }
+        if let Some(mode) = chosen_mode {
+            self.set_chat_mode(mode);
         }
         if toggle_share && let Some(id) = self.active_id.clone() {
             self.toggle_share(&id);
@@ -233,7 +170,7 @@ impl IrisApp {
                         },
                     );
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if ui.add(widgets::secondary_button("Tutup")).clicked() {
+                        if ui.add(widgets::secondary_button("Close")).clicked() {
                             close_error = true;
                         }
                     });
@@ -246,49 +183,8 @@ impl IrisApp {
     }
 }
 
-fn provider_status(providers: &[ProviderDescriptor], selected_provider: &str) -> (Color32, String) {
-    if selected_provider == "auto" {
-        if providers.iter().any(|p| p.status == "ready") {
-            (
-                theme::SUCCESS,
-                "Auto (routing cerdas) · ada provider siap".to_string(),
-            )
-        } else if providers.is_empty() {
-            (
-                theme::MUTED,
-                "Auto (routing cerdas) · belum ada provider".to_string(),
-            )
-        } else {
-            (
-                theme::WARNING,
-                "Auto (routing cerdas) · belum ada provider siap".to_string(),
-            )
-        }
-    } else if let Some(provider) = providers.iter().find(|p| p.id == selected_provider) {
-        let (color, status_label) = if provider.status == "ready" {
-            (theme::SUCCESS, "siap".to_string())
-        } else if provider.status == "not_installed" {
-            (theme::MUTED, "belum terpasang".to_string())
-        } else if let Some(env) = provider.status.strip_prefix("needs_api_key:") {
-            (theme::WARNING, format!("butuh API key ({env})"))
-        } else {
-            (theme::MUTED, provider.status.clone())
-        };
-        (color, format!("{} · {}", provider.name, status_label))
-    } else {
-        (
-            theme::MUTED,
-            format!("{selected_provider} · belum terdaftar"),
-        )
-    }
-}
-
 fn share_button(ui: &mut Ui, is_shared: bool) -> Response {
-    let label = if is_shared {
-        "Dibagikan"
-    } else {
-        "Bagikan ke MCP"
-    };
+    let label = if is_shared { "Shared" } else { "Share to MCP" };
     let font = FontId::new(theme::BUTTON_SIZE, FontFamily::Proportional);
     let label_width = ui
         .painter()
@@ -338,6 +234,6 @@ fn share_button(ui: &mut Ui, is_shared: bool) -> Response {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     response.on_hover_text(
-        "Claude/MCP hanya bisa membaca percakapan yang ditandai aktif lewat get_active_conversation",
+        "Claude/MCP can only read conversations marked active via get_active_conversation",
     )
 }

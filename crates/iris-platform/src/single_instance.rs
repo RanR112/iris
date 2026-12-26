@@ -30,7 +30,7 @@ impl Drop for SingleInstance {
 pub fn try_acquire_single_instance(name: &str) -> Result<Option<SingleInstance>> {
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let handle = unsafe { CreateMutexW(None, true, PCWSTR(wide.as_ptr())) }
-        .context("membuat named mutex single-instance")?;
+        .context("creating single-instance named mutex")?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe {
             let _ = CloseHandle(handle);

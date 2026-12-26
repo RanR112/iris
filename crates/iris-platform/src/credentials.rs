@@ -60,7 +60,7 @@ impl WindowsCredentialStore {
         if key.trim().is_empty() {
             return Err(anyhow!("credential key must not be empty"));
         }
-        Entry::new(&self.service, key).context("membuka Windows Credential Manager")
+        Entry::new(&self.service, key).context("opening Windows Credential Manager")
     }
 }
 
@@ -71,21 +71,21 @@ impl CredentialStore for WindowsCredentialStore {
         }
         self.entry(key)?
             .set_password(secret)
-            .context("menyimpan secret ke Windows Credential Manager")
+            .context("saving secret to Windows Credential Manager")
     }
 
     fn get(&self, key: &str) -> Result<Option<String>> {
         match self.entry(key)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(KeyringError::NoEntry) => Ok(None),
-            Err(err) => Err(anyhow!("membaca Windows Credential Manager: {err}")),
+            Err(err) => Err(anyhow!("reading Windows Credential Manager: {err}")),
         }
     }
 
     fn delete(&self, key: &str) -> Result<()> {
         match self.entry(key)?.delete_credential() {
             Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
-            Err(err) => Err(anyhow!("menghapus Windows Credential Manager: {err}")),
+            Err(err) => Err(anyhow!("deleting from Windows Credential Manager: {err}")),
         }
     }
 

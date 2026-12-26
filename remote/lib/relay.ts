@@ -41,6 +41,7 @@ export interface RelayCallOptions {
   workerTtlMs?: number;
   requestTtlSec?: number;
   resultTtlSec?: number;
+  claudeAccount?: string;
 }
 
 /**
@@ -59,6 +60,7 @@ export async function callLocalTool(
     id: randomUUID(),
     tool,
     arguments: args,
+    ...(options.claudeAccount ? { claudeAccount: options.claudeAccount } : {}),
     createdAt: now,
     expiresAt: now + options.waitMs,
   };
@@ -77,7 +79,7 @@ export async function callLocalTool(
 
   if (enqueued === "offline") {
     return errorResult(
-      "Iris Bridge lokal sedang offline. Jalankan `iris-bridge relay` di komputer yang menjalankan Iris Desktop.",
+      "Local Iris Bridge is offline. Run `iris-bridge relay` on the computer running Iris Desktop.",
     );
   }
 
@@ -93,6 +95,6 @@ export async function callLocalTool(
   }
 
   return errorResult(
-    "Iris Bridge lokal tidak menjawab sebelum batas waktu. Pastikan `iris-bridge relay` berjalan dan terhubung ke endpoint ini.",
+    "Local Iris Bridge did not respond before the timeout. Make sure `iris-bridge relay` is running and connected to this endpoint.",
   );
 }

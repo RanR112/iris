@@ -137,6 +137,8 @@ Detail perilaku:
 
 Panduan lengkap (token generation, Vercel CLI, tuning, troubleshooting, testing, dan batasan) ada di [`remote/README.md`](../remote/README.md).
 
+Untuk sinkronisasi akun Claude in Chrome ke chat Iris yang sedang dibagikan (panel baca-saja Claude 1-4, konektor gateway per akun, dan pemetaan profil Chrome), lihat [`docs/claude-chrome-sync.md`](claude-chrome-sync.md). Fitur ini memerlukan env `IRIS_GATEWAY_IDENTITY_SECRET` di relay dan `MMG_IRIS_IDENTITY_SECRET` yang sama di gateway; tanpa itu perilaku relay biasa tidak berubah.
+
 > **Batasan penting:** remote relay memakai static bearer token dan belum menyediakan OAuth. Connector yang mewajibkan alur OAuth (misalnya sebagian integrasi Claude web custom connector) tidak bisa langsung memakai header statis ini tanpa lapisan OAuth tambahan. Argumen/hasil tool juga singgah sementara di Upstash Redis (TTL pendek) sebelum diambil; jangan gunakan relay untuk data yang tidak boleh melewati antrean pihak ketiga.
 
 ## Uji Cepat

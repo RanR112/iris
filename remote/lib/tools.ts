@@ -1,4 +1,10 @@
-import { z } from "zod";
+﻿import { z } from "zod";
+
+// Tool arguments may carry a signed, gateway-only identity envelope in addition
+// to the advertised schema. The relay verifies and removes it before queueing.
+function toolObject<T extends z.ZodRawShape>(shape: T) {
+  return z.object(shape).passthrough();
+}
 
 export const SERVER_INSTRUCTIONS =
   "Iris is a local-first shared AI harness behind a Vercel-hosted MCP relay. " +
@@ -18,8 +24,8 @@ export interface IrisToolDefinition {
   inputSchema: z.ZodObject;
 }
 
-const emptySchema = z.object({});
-const conversationIdSchema = z.object({
+const emptySchema = toolObject({});
+const conversationIdSchema = toolObject({
   conversation_id: z.string().min(1).describe("Iris conversation id."),
 });
 const memoryScopeSchema = z.enum(["global", "conversation"]);
@@ -37,7 +43,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Create Conversation",
     description:
       "Explicitly create a new shared conversation in Iris. Writes conversation.created to the persistent event queue. Use idempotency_key for retries.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       title: z.string().min(1).describe("Short title for the shared conversation."),
       initial_message: z
         .string()
@@ -62,7 +68,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Link Conversation",
     description:
       "Link the current remote chat session to an existing Iris conversation so future context can be fetched from it.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       conversation_id: z.string().min(1).describe("Existing Iris conversation id to link with."),
       external_client: z
         .string()
@@ -86,7 +92,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Get Messages",
     description:
       "Get one chronological page of messages plus the total message count. Use from_start=true with offset to page from the oldest message, or from_start=false with offset to page from the newest message. Returned messages are always chronological; limit defaults to 50 and maxes at 200.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       conversation_id: z.string().min(1),
       limit: z
         .number()
@@ -114,7 +120,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Append Message",
     description:
       "Explicitly append a shared message/result to an Iris conversation and enqueue message.appended. Idempotent when idempotency_key is provided.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       conversation_id: z.string().min(1),
       role: z.enum(["user", "assistant", "system", "tool"]),
       content: z.string(),
@@ -130,7 +136,7 @@ export const irisTools: IrisToolDefinition[] = [
     name: "update_conversation_summary",
     title: "Update Conversation Summary",
     description: "Update the summary of a shared conversation.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       conversation_id: z.string().min(1),
       summary: z.string(),
     }),
@@ -147,7 +153,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Handoff Conversation",
     description:
       "Explicitly hand off a shared conversation to another ready provider. Records the preference and writes conversation.handoff to the event queue; auto routing and later sends can continue on the target.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       conversation_id: z.string().min(1),
       target_provider_id: z
         .string()
@@ -164,7 +170,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Select Provider",
     description:
       "Deterministically select a ready provider for a task hint. Coding tasks prefer agent-runtime providers; writing/analysis prefers usage-capable providers; otherwise the configured default wins.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       task_hint: z
         .string()
         .optional()
@@ -180,7 +186,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Delegate Task",
     description:
       "Delegate a task to a child Iris conversation/agent on a selected provider. Creates the child conversation, optionally links it to a parent, sends the task, and returns the response. Depth is capped at 2.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       task: z.string().min(1).describe("Task/instruction for the delegated child agent."),
       title: z
         .string()
@@ -208,7 +214,7 @@ export const irisTools: IrisToolDefinition[] = [
     name: "search_conversation_history",
     title: "Search Conversation History",
     description: "Search Iris conversation history by message content substring.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       query: z.string().min(1),
       limit: z
         .number()
@@ -223,7 +229,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Get Shared Memory",
     description:
       "Read shared memory. Scope global returns user-wide memory; scope conversation requires conversation_id.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       scope: memoryScopeSchema,
       conversation_id: z
         .string()
@@ -239,7 +245,7 @@ export const irisTools: IrisToolDefinition[] = [
     name: "update_shared_memory",
     title: "Update Shared Memory",
     description: "Add or update shared memory (global or per-conversation) by key.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       scope: memoryScopeSchema,
       conversation_id: z
         .string()
@@ -265,7 +271,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Request Tool Execution",
     description:
       "Request execution of a local tool. The request goes through Iris permission policy: it may execute immediately, return pending_approval (user must approve in Iris Desktop), or be denied. Poll with get_tool_execution_status.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       tool_name: z
         .string()
         .min(1)
@@ -289,7 +295,7 @@ export const irisTools: IrisToolDefinition[] = [
     title: "Get Tool Execution Status",
     description:
       "Get the current status and result of a tool execution previously requested through Iris.",
-    inputSchema: z.object({
+    inputSchema: toolObject({
       execution_id: z
         .string()
         .min(1)

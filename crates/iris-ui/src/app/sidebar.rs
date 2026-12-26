@@ -89,7 +89,7 @@ impl IrisApp {
 
         ui.add_space(theme::SP_3);
         ui.label(
-            RichText::new("PERCAKAPAN")
+            RichText::new("CONVERSATIONS")
                 .size(theme::SMALL_SIZE)
                 .strong()
                 .color(theme::FAINT),
@@ -110,7 +110,7 @@ impl IrisApp {
                     ui.add_space(theme::SP_1);
                     ui.add(
                         Label::new(
-                            RichText::new("Belum ada percakapan. Mulai dengan percakapan baru.")
+                            RichText::new("No conversations yet. Start with a new conversation.")
                                 .color(theme::FAINT)
                                 .size(theme::SMALL_SIZE),
                         )
@@ -175,14 +175,14 @@ impl IrisApp {
                         );
                         if is_shared {
                             icons::icon(ui, icons::Icon::Status, theme::GOLD)
-                                .on_hover_text("Dibagikan ke MCP");
+                                .on_hover_text("Shared to MCP");
                         }
                         if show_share {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let tip = if is_shared {
-                                    "Berhenti dibagikan ke MCP"
+                                    "Stop sharing to MCP"
                                 } else {
-                                    "Jadikan percakapan aktif untuk MCP"
+                                    "Make conversation active for MCP"
                                 };
                                 if icons::icon_button(ui, icons::Icon::Share, tip, is_shared)
                                     .clicked()
@@ -198,9 +198,9 @@ impl IrisApp {
                                 "{} · {}",
                                 conv.source,
                                 if conv.summary.is_some() {
-                                    "ada ringkasan"
+                                    "has summary"
                                 } else {
-                                    "aktif"
+                                    "active"
                                 }
                             ))
                             .size(theme::SMALL_SIZE)
@@ -246,7 +246,7 @@ impl IrisApp {
                 if ui
                     .add(widgets::secondary_button("Restart"))
                     .on_hover_text(
-                        "Restart Iris Bridge daemon dan relay worker agar memakai konfigurasi terbaru",
+                        "Restart the Iris Bridge daemon and relay worker to use the latest configuration",
                     )
                     .clicked()
                 {
@@ -258,13 +258,13 @@ impl IrisApp {
             let pipe = self.core.config().bridge.pipe_name.clone();
             let relay = relay_url_from_config(&self.core.config().bridge);
             self.start_bridge_restart(pipe, relay);
-            self.set_notice("Merestart Iris Bridge...");
+            self.set_notice("Restarting Iris Bridge...");
         }
         if !self.approvals.is_empty() {
             ui.horizontal(|ui| {
                 icons::icon(ui, icons::Icon::Status, theme::WARNING);
                 ui.label(
-                    RichText::new(format!("{} persetujuan menunggu", self.approvals.len()))
+                    RichText::new(format!("{} approvals waiting", self.approvals.len()))
                         .size(theme::SMALL_SIZE)
                         .color(theme::WARNING),
                 );
@@ -366,7 +366,7 @@ fn new_chat_button(ui: &mut Ui) -> Response {
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS_CONTROL), fill);
 
-    let label = "Percakapan Baru";
+    let label = "New Chat";
     let font = FontId::new(theme::BUTTON_SIZE, FontFamily::Proportional);
     let label_width = ui
         .painter()

@@ -20,6 +20,7 @@ pub enum Icon {
     Send,
     Status,
     Close,
+    ChevronDown,
 }
 
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stroke_width: f32) {
@@ -105,6 +106,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stroke_w
         Icon::Close => {
             line((4.0, 4.0), (12.0, 12.0));
             line((12.0, 4.0), (4.0, 12.0));
+        }
+        Icon::ChevronDown => {
+            line((4.0, 6.0), (8.0, 10.0));
+            line((8.0, 10.0), (12.0, 6.0));
         }
     }
 }

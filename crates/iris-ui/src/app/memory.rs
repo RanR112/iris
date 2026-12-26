@@ -31,7 +31,7 @@ impl IrisApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Kelola memori global, memori percakapan, dan tautan percakapan secara eksplisit.",
+                                "Explicitly manage global memory, conversation memory, and conversation links.",
                             )
                             .size(theme::BODY_SIZE)
                             .color(theme::MUTED),
@@ -42,11 +42,11 @@ impl IrisApp {
 
                     widgets::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        widgets::section_title(ui, format!("Memori Global ({})", global.len()));
+                        widgets::section_title(ui, format!("Global Memory ({})", global.len()));
                         ui.add_space(theme::SP_1);
                         if global.is_empty() {
                             ui.label(
-                                RichText::new("Belum ada memori global.")
+                                RichText::new("No global memory yet.")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
@@ -70,23 +70,23 @@ impl IrisApp {
                             .as_deref()
                             .map(|t| {
                                 format!(
-                                    "Memori Percakapan · {} ({})",
+                                    "Conversation Memory · {} ({})",
                                     truncate_chars(t, 36),
                                     conversation.len()
                                 )
                             })
-                            .unwrap_or_else(|| "Memori Percakapan".to_string());
+                            .unwrap_or_else(|| "Conversation Memory".to_string());
                         widgets::section_title(ui, title);
                         ui.add_space(theme::SP_1);
                         if !has_active {
                             ui.label(
-                                RichText::new("Pilih percakapan aktif terlebih dahulu.")
+                                RichText::new("Select an active conversation first.")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
                         } else if conversation.is_empty() {
                             ui.label(
-                                RichText::new("Belum ada memori percakapan.")
+                                RichText::new("No conversation memory yet.")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
@@ -106,7 +106,7 @@ impl IrisApp {
                     ui.add_space(theme::SP_4);
                     widgets::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        widgets::section_title(ui, "Tambah / Perbarui Memori");
+                        widgets::section_title(ui, "Add / Update Memory");
                         ui.add_space(theme::SP_1);
                         ui.horizontal(|ui| {
                             ui.selectable_value(
@@ -117,7 +117,7 @@ impl IrisApp {
                             ui.selectable_value(
                                 &mut self.memory_conversation_scope,
                                 true,
-                                "Percakapan aktif",
+                                "Active conversation",
                             );
                         });
                         ui.add_space(theme::SP_1);
@@ -126,7 +126,7 @@ impl IrisApp {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.memory_key)
                                     .desired_width(260.0)
-                                    .hint_text("mis. preferensi-bahasa"),
+                                    .hint_text("e.g. language-preference"),
                             );
                         });
                         ui.add_space(theme::SP_1);
@@ -134,14 +134,14 @@ impl IrisApp {
                             egui::TextEdit::multiline(&mut self.memory_content)
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY)
-                                .hint_text("Isi memori yang relevan untuk konteks..."),
+                                .hint_text("Memory content relevant to the context..."),
                         );
                         ui.add_space(theme::SP_2);
                         let can_save = !self.memory_key.trim().is_empty()
                             && !self.memory_content.trim().is_empty()
                             && (!self.memory_conversation_scope || has_active);
                         if ui
-                            .add_enabled(can_save, widgets::primary_button("Simpan Memori"))
+                            .add_enabled(can_save, widgets::primary_button("Save Memory"))
                             .clicked()
                         {
                             save_memory = true;
@@ -153,13 +153,13 @@ impl IrisApp {
                         ui.set_width(ui.available_width());
                         widgets::section_title(
                             ui,
-                            format!("Tautan Percakapan ({})", links.len()),
+                            format!("Conversation Links ({})", links.len()),
                         );
                         ui.add_space(theme::SP_1);
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Tautan menghubungkan percakapan Iris dengan chat/sesi eksternal (mis. Claude) untuk sinkronisasi eksplisit.",
+                                    "Links connect an Iris conversation with an external chat/session (e.g. Claude) for explicit synchronization.",
                                 )
                                 .size(theme::SMALL_SIZE)
                                 .color(theme::MUTED),
@@ -169,7 +169,7 @@ impl IrisApp {
                         if links.is_empty() {
                             ui.add_space(theme::SP_1);
                             ui.label(
-                                RichText::new("Belum ada tautan untuk percakapan aktif.")
+                                RichText::new("No links for the active conversation yet.")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
@@ -207,7 +207,7 @@ impl IrisApp {
                                     },
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.add(widgets::danger_button("Hapus")).clicked() {
+                                    if ui.add(widgets::danger_button("Delete")).clicked() {
                                         remove_link = Some((
                                             link.external_client.clone(),
                                             link.external_reference.clone(),
@@ -244,7 +244,7 @@ impl IrisApp {
                                 let can_link = !self.link_client.trim().is_empty()
                                     && !self.link_reference.trim().is_empty();
                                 if ui
-                                    .add_enabled(can_link, widgets::primary_button("Tautkan"))
+                                    .add_enabled(can_link, widgets::primary_button("Link"))
                                     .clicked()
                                 {
                                     add_link = true;
@@ -261,10 +261,10 @@ impl IrisApp {
         {
             match self.core.unlink_conversation(&id, client, reference) {
                 Ok(true) => {
-                    self.set_notice("Tautan percakapan dihapus.");
+                    self.set_notice("Conversation link deleted.");
                     self.refresh();
                 }
-                Ok(false) => self.set_notice("Tautan tidak ditemukan."),
+                Ok(false) => self.set_notice("Link not found."),
                 Err(e) => self.set_error(e),
             }
         }
@@ -276,20 +276,20 @@ impl IrisApp {
             ) {
                 Ok((_, true)) => {
                     self.link_reference.clear();
-                    self.set_notice("Tautan percakapan ditambahkan.");
+                    self.set_notice("Conversation link added.");
                     self.refresh();
                 }
-                Ok((_, false)) => self.set_notice("Tautan sudah ada."),
+                Ok((_, false)) => self.set_notice("Link already exists."),
                 Err(e) => self.set_error(e),
             }
         }
         if let Some(id) = delete_memory {
             match self.core.delete_memory_item(&id) {
                 Ok(true) => {
-                    self.set_notice("Memori dihapus.");
+                    self.set_notice("Memory deleted.");
                     self.refresh();
                 }
-                Ok(false) => self.set_notice("Memori tidak ditemukan."),
+                Ok(false) => self.set_notice("Memory not found."),
                 Err(e) => self.set_error(e),
             }
         }
@@ -314,7 +314,7 @@ impl IrisApp {
                 Ok(_) => {
                     self.memory_key.clear();
                     self.memory_content.clear();
-                    self.set_notice("Memori disimpan.");
+                    self.set_notice("Memory saved.");
                     self.refresh();
                 }
                 Err(e) => self.set_error(e),
@@ -354,7 +354,7 @@ fn memory_row(ui: &mut Ui, key: &str, content: &str) -> bool {
             .on_hover_text(content);
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(widgets::danger_button("Hapus")).clicked() {
+            if ui.add(widgets::danger_button("Delete")).clicked() {
                 delete = true;
             }
         });

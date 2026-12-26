@@ -73,7 +73,7 @@ fn navigation_url(raw: &str, cfg: &BrowserConfig) -> Result<Url, ToolError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ToolError::InvalidArguments(
-            "url tidak boleh kosong".to_string(),
+            "url must not be empty".to_string(),
         ));
     }
     let parsed = Url::parse(trimmed).ok();
@@ -91,31 +91,31 @@ fn navigation_url(raw: &str, cfg: &BrowserConfig) -> Result<Url, ToolError> {
             });
             if host_port {
                 Url::parse(&format!("https://{trimmed}"))
-                    .map_err(|e| ToolError::InvalidArguments(format!("url tidak valid: {e}")))?
+                    .map_err(|e| ToolError::InvalidArguments(format!("invalid url: {e}")))?
             } else {
                 let scheme = trimmed.split(':').next().unwrap_or("unknown");
                 return Err(ToolError::Access(format!(
-                    "skema URL '{scheme}' tidak diizinkan; hanya http/https"
+                    "URL scheme '{scheme}' is not allowed; only http/https"
                 )));
             }
         }
         None => Url::parse(&format!("https://{trimmed}"))
-            .map_err(|e| ToolError::InvalidArguments(format!("url tidak valid: {e}")))?,
+            .map_err(|e| ToolError::InvalidArguments(format!("invalid url: {e}")))?,
     };
     match url.scheme() {
         "http" | "https" => {}
         other => {
             return Err(ToolError::Access(format!(
-                "skema URL '{other}' tidak diizinkan; hanya http/https"
+                "URL scheme '{other}' is not allowed; only http/https"
             )));
         }
     }
     let host = url
         .host_str()
-        .ok_or_else(|| ToolError::InvalidArguments("URL tidak memiliki host".to_string()))?;
+        .ok_or_else(|| ToolError::InvalidArguments("URL has no host".to_string()))?;
     if !domain_allowed(host, &cfg.allowed_domains) {
         return Err(ToolError::Access(format!(
-            "domain '{host}' tidak ada di browser.allowed_domains"
+            "domain '{host}' is not in browser.allowed_domains"
         )));
     }
     Ok(url)
@@ -163,7 +163,7 @@ fn http_client(timeout_ms: u64) -> Result<reqwest::Client, ToolError> {
         .timeout(Duration::from_millis(timeout_ms.max(500)))
         .no_proxy()
         .build()
-        .map_err(|e| browser_err(format!("gagal membuat HTTP client: {e}")))
+        .map_err(|e| browser_err(format!("failed to create HTTP client: {e}")))
 }
 
 fn cdp_base(port: u16) -> String {
@@ -188,7 +188,7 @@ fn locate_browser(configured: &str) -> Result<PathBuf, ToolError> {
             return Ok(path);
         }
         return Err(ToolError::InvalidArguments(format!(
-            "browser.executable tidak ditemukan: {}",
+            "browser.executable not found: {}",
             path.display()
         )));
     }
@@ -210,22 +210,19 @@ fn locate_browser(configured: &str) -> Result<PathBuf, ToolError> {
             );
         }
     }
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            ToolError::Command(
-                "tidak menemukan Microsoft Edge atau Google Chrome; atur browser.executable di Pengaturan"
-                    .to_string(),
-            )
-        })
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        ToolError::Command(
+            "Microsoft Edge or Google Chrome not found; set browser.executable in Settings"
+                .to_string(),
+        )
+    })
 }
 
 async fn managed_endpoint(ctx: &ToolContext) -> Result<Option<(reqwest::Client, u16)>, ToolError> {
     let port = ctx.browser.cdp_port;
     if port == 0 {
         return Err(ToolError::InvalidArguments(
-            "browser.cdp_port harus 1-65535".to_string(),
+            "browser.cdp_port must be 1-65535".to_string(),
         ));
     }
     let probe = http_client(1_500)?;
@@ -237,7 +234,7 @@ async fn managed_endpoint(ctx: &ToolContext) -> Result<Option<(reqwest::Client, 
         Some(marker) if marker.port == port && crate::winutil::process_alive(marker.pid) => {}
         _ => {
             return Err(ToolError::Access(format!(
-                "port CDP {port} sedang dipakai proses lain. Iris tidak akan terhubung ke browser di luar profil terkelola; pilih port lain di Pengaturan."
+                "CDP port {port} is in use by another process. Iris will not connect to a browser outside the managed profile; choose another port in Settings."
             )));
         }
     }
@@ -284,7 +281,7 @@ async fn ensure_browser(ctx: &ToolContext) -> Result<(reqwest::Client, u16), Too
     }
     let mut child = command
         .spawn()
-        .map_err(|e| browser_err(format!("gagal menjalankan {}: {e}", executable.display())))?;
+        .map_err(|e| browser_err(format!("failed to launch {}: {e}", executable.display())))?;
     let marker = BrowserMarker {
         pid: child.id(),
         port,
@@ -305,7 +302,7 @@ async fn ensure_browser(ctx: &ToolContext) -> Result<(reqwest::Client, u16), Too
         if let Ok(Some(status)) = child.try_wait() {
             let _ = std::fs::remove_file(marker_path(ctx));
             return Err(browser_err(format!(
-                "browser berhenti sebelum CDP siap (exit {status}); periksa browser.executable"
+                "browser exited before CDP was ready (exit {status}); check browser.executable"
             )));
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -331,16 +328,16 @@ async fn list_targets(client: &reqwest::Client, port: u16) -> Result<Vec<CdpTarg
         .get(format!("{}/json/list", cdp_base(port)))
         .send()
         .await
-        .map_err(|e| browser_err(format!("gagal membaca target CDP: {e}")))?;
+        .map_err(|e| browser_err(format!("failed to list CDP targets: {e}")))?;
     if !resp.status().is_success() {
         return Err(browser_err(format!(
-            "CDP /json/list mengembalikan HTTP {}",
+            "CDP /json/list returned HTTP {}",
             resp.status()
         )));
     }
     resp.json::<Vec<CdpTarget>>()
         .await
-        .map_err(|e| browser_err(format!("respons target CDP tidak valid: {e}")))
+        .map_err(|e| browser_err(format!("invalid CDP target response: {e}")))
 }
 
 async fn ensure_page(client: &reqwest::Client, port: u16) -> Result<CdpTarget, ToolError> {
@@ -356,26 +353,26 @@ async fn ensure_page(client: &reqwest::Client, port: u16) -> Result<CdpTarget, T
         .put(&url)
         .send()
         .await
-        .map_err(|e| browser_err(format!("gagal membuat tab: {e}")))?;
+        .map_err(|e| browser_err(format!("failed to create tab: {e}")))?;
     if !resp.status().is_success() {
         resp = client
             .get(&url)
             .send()
             .await
-            .map_err(|e| browser_err(format!("gagal membuat tab: {e}")))?;
+            .map_err(|e| browser_err(format!("failed to create tab: {e}")))?;
     }
     if !resp.status().is_success() {
         return Err(browser_err(format!(
-            "gagal membuat tab (HTTP {})",
+            "failed to create tab (HTTP {})",
             resp.status()
         )));
     }
     let target: CdpTarget = resp
         .json()
         .await
-        .map_err(|e| browser_err(format!("respons tab tidak valid: {e}")))?;
+        .map_err(|e| browser_err(format!("invalid tab response: {e}")))?;
     if target.ws_url.is_none() {
-        return Err(browser_err("tab baru tidak memiliki webSocketDebuggerUrl"));
+        return Err(browser_err("new tab has no webSocketDebuggerUrl"));
     }
     Ok(target)
 }
@@ -391,7 +388,7 @@ impl CdpClient {
         let (ws, _) = tokio::time::timeout(timeout, tokio_tungstenite::connect_async(url))
             .await
             .map_err(|_| ToolError::Timeout)?
-            .map_err(|e| browser_err(format!("gagal terhubung ke CDP: {e}")))?;
+            .map_err(|e| browser_err(format!("failed to connect to CDP: {e}")))?;
         Ok(Self {
             ws,
             next_id: 0,
@@ -406,7 +403,7 @@ impl CdpClient {
         self.ws
             .send(Message::Text(payload.into()))
             .await
-            .map_err(|e| browser_err(format!("gagal mengirim {method}: {e}")))?;
+            .map_err(|e| browser_err(format!("failed to send {method}: {e}")))?;
         loop {
             let next = tokio::time::timeout(self.timeout, self.ws.next())
                 .await
@@ -414,7 +411,7 @@ impl CdpClient {
             match next {
                 Some(Ok(Message::Text(text))) => {
                     let value: Value = serde_json::from_str(text.as_str())
-                        .map_err(|e| browser_err(format!("JSON CDP tidak valid: {e}")))?;
+                        .map_err(|e| browser_err(format!("invalid CDP JSON: {e}")))?;
                     if value.get("id").and_then(Value::as_u64) == Some(id) {
                         if let Some(error) = value.get("error") {
                             let message = error
@@ -430,7 +427,7 @@ impl CdpClient {
                     let _ = self.ws.send(Message::Pong(payload)).await;
                 }
                 Some(Ok(Message::Close(_))) | None => {
-                    return Err(browser_err("koneksi CDP ditutup"));
+                    return Err(browser_err("CDP connection closed"));
                 }
                 Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(browser_err(format!("error CDP: {e}"))),
@@ -454,7 +451,7 @@ impl CdpClient {
                 .get("text")
                 .and_then(Value::as_str)
                 .unwrap_or("JavaScript exception");
-            return Err(browser_err(format!("evaluate gagal: {text}")));
+            return Err(browser_err(format!("evaluate failed: {text}")));
         }
         Ok(response
             .get("result")
@@ -476,8 +473,8 @@ async fn page_info(client: &mut CdpClient) -> Result<PageInfo, ToolError> {
         .await?;
     let raw = value
         .as_str()
-        .ok_or_else(|| browser_err("gagal membaca info halaman"))?;
-    serde_json::from_str(raw).map_err(|e| browser_err(format!("info halaman tidak valid: {e}")))
+        .ok_or_else(|| browser_err("failed to read page info"))?;
+    serde_json::from_str(raw).map_err(|e| browser_err(format!("invalid page info: {e}")))
 }
 
 async fn wait_loaded(client: &mut CdpClient) -> Result<(), ToolError> {
@@ -506,7 +503,7 @@ async fn navigate_page(
     if let Some(error_text) = result.get("errorText").and_then(Value::as_str)
         && !error_text.is_empty()
     {
-        return Err(browser_err(format!("navigasi gagal: {error_text}")));
+        return Err(browser_err(format!("navigation failed: {error_text}")));
     }
     wait_loaded(client).await?;
     let info = page_info(client).await?;
@@ -515,7 +512,7 @@ async fn navigate_page(
             .call("Page.navigate", json!({ "url": "about:blank" }))
             .await;
         return Err(ToolError::Access(format!(
-            "halaman diarahkan ke URL yang tidak diizinkan: {}",
+            "page redirected to a disallowed URL: {}",
             info.url
         )));
     }
@@ -527,7 +524,7 @@ fn validate_current_allowed(info: &PageInfo, cfg: &BrowserConfig) -> Result<(), 
         Ok(())
     } else {
         Err(ToolError::Access(format!(
-            "halaman aktif {} tidak ada di browser.allowed_domains",
+            "active page {} is not in browser.allowed_domains",
             info.url
         )))
     }
@@ -596,7 +593,7 @@ impl Tool for NavigateTool {
         let page = ensure_page(&http, port).await?;
         let ws_url = page
             .ws_url
-            .ok_or_else(|| browser_err("target tidak memiliki webSocketDebuggerUrl"))?;
+            .ok_or_else(|| browser_err("target has no webSocketDebuggerUrl"))?;
         let mut cdp = CdpClient::connect(&ws_url, tool_timeout(ctx)).await?;
         let info = navigate_page(&mut cdp, &target, &ctx.browser).await?;
         Ok(json!({
@@ -668,7 +665,7 @@ impl Tool for ReadTextTool {
         let page = ensure_page(&http, port).await?;
         let ws_url = page
             .ws_url
-            .ok_or_else(|| browser_err("target tidak memiliki webSocketDebuggerUrl"))?;
+            .ok_or_else(|| browser_err("target has no webSocketDebuggerUrl"))?;
         let mut cdp = CdpClient::connect(&ws_url, tool_timeout(ctx)).await?;
         let info = page_info(&mut cdp).await?;
         validate_current_allowed(&info, &ctx.browser)?;
@@ -722,7 +719,7 @@ impl Tool for ScreenshotTool {
         let page = ensure_page(&http, port).await?;
         let ws_url = page
             .ws_url
-            .ok_or_else(|| browser_err("target tidak memiliki webSocketDebuggerUrl"))?;
+            .ok_or_else(|| browser_err("target has no webSocketDebuggerUrl"))?;
         let mut cdp = CdpClient::connect(&ws_url, tool_timeout(ctx)).await?;
         let info = page_info(&mut cdp).await?;
         validate_current_allowed(&info, &ctx.browser)?;
@@ -732,10 +729,10 @@ impl Tool for ScreenshotTool {
         let encoded = result
             .get("data")
             .and_then(Value::as_str)
-            .ok_or_else(|| browser_err("CDP tidak mengembalikan data screenshot"))?;
+            .ok_or_else(|| browser_err("CDP returned no screenshot data"))?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(encoded)
-            .map_err(|e| browser_err(format!("base64 screenshot tidak valid: {e}")))?;
+            .map_err(|e| browser_err(format!("invalid screenshot base64: {e}")))?;
         if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent)?;
         }

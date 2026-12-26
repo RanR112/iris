@@ -25,6 +25,9 @@ impl IrisApp {
         let mut remove_openai_key = false;
         let mut save_gemini_key = false;
         let mut remove_gemini_key = false;
+        let mut open_chrome_picker = false;
+        let mut remove_profile_slot: Option<u8> = None;
+        let claude_bindings = self.claude_profile_bindings.clone();
 
         egui::Panel::bottom("settings_save_bar")
             .resizable(false)
@@ -42,10 +45,7 @@ impl IrisApp {
                 );
                 widgets::centered_column(ui, 880.0, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(widgets::primary_button("Simpan & Terapkan"))
-                            .clicked()
-                        {
+                        if ui.add(widgets::primary_button("Save & Apply")).clicked() {
                             save = true;
                         }
                     });
@@ -64,7 +64,7 @@ impl IrisApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(
-                                        "Perubahan permission/workspace berlaku untuk chat, MCP, dan agent sekaligus.",
+                                        "Permission/workspace changes apply to chat, MCP, and agents at once.",
                                     )
                                     .size(theme::BODY_SIZE)
                                     .color(theme::MUTED),
@@ -79,7 +79,7 @@ impl IrisApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Satu folder per baris. Tool filesystem, terminal, dan git hanya boleh mengakses folder di bawah root ini. Path traversal ditolak.",
+                                            "One folder per line. Filesystem, terminal, and git tools may only access folders under these roots. Path traversal is rejected.",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -95,13 +95,13 @@ impl IrisApp {
                                 );
                             });
 
-                            settings_section(ui, "Izin", |ui| {
+                            settings_section(ui, "Permissions", |ui| {
                                 ui.label(RichText::new("Permission Policy").strong());
                                 ui.add_space(theme::SP_1);
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "allow = langsung jalan, ask = butuh persetujuan di desktop, deny = selalu ditolak.",
+                                            "allow = run immediately, ask = needs approval in desktop, deny = always denied.",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -111,23 +111,23 @@ impl IrisApp {
                                 ui.add_space(theme::SP_2);
                                 permission_row(
                                     ui,
-                                    "Baca filesystem",
+                                    "Read filesystem",
                                     &mut settings.permissions.filesystem_read,
                                 );
                                 permission_row(
                                     ui,
-                                    "Tulis / hapus filesystem",
+                                    "Write / delete filesystem",
                                     &mut settings.permissions.filesystem_write,
                                 );
                                 permission_row(ui, "Terminal (PowerShell)", &mut settings.permissions.terminal);
                                 permission_row(
                                     ui,
-                                    "Git baca (status/diff)",
+                                    "Git read (status/diff)",
                                     &mut settings.permissions.git_read,
                                 );
                                 permission_row(
                                     ui,
-                                    "Git tulis (commit)",
+                                    "Git write (commit)",
                                     &mut settings.permissions.git_write,
                                 );
                                 permission_row(
@@ -142,13 +142,13 @@ impl IrisApp {
                                 );
                             });
 
-                            settings_section(ui, "Automasi", |ui| {
+                            settings_section(ui, "Automation", |ui| {
                                 ui.label(RichText::new("Browser & Desktop Automation").strong());
                                 ui.add_space(theme::SP_1);
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Browser memakai profil terkelola terpisah (CDP port) dan tidak pernah menyentuh profil/cookie browser pengguna. Desktop memakai Windows UI Automation.",
+                                            "Browser uses a separate managed profile (CDP port) and never touches the user's browser profile/cookies. Desktop uses Windows UI Automation.",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -158,7 +158,7 @@ impl IrisApp {
                                 ui.add_space(theme::SP_2);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new("Browser executable (kosong = auto)")
+                                        RichText::new("Browser executable (empty = auto)")
                                             .size(theme::SMALL_SIZE)
                                             .color(theme::MUTED),
                                     );
@@ -194,7 +194,7 @@ impl IrisApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Allowed domains (satu per baris; exact host, *.domain, atau * untuk semua http/https)",
+                                            "Allowed domains (one per line; exact host, *.domain, or * for all http/https)",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -211,7 +211,7 @@ impl IrisApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Allowed desktop apps (satu executable per baris, mis. notepad.exe; * untuk semua)",
+                                            "Allowed desktop apps (one executable per line, e.g. notepad.exe; * for all)",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -227,7 +227,7 @@ impl IrisApp {
                                 ui.add_space(theme::SP_3);
                                 ui.separator();
                                 ui.add_space(theme::SP_3);
-                                ui.label(RichText::new("Konteks & Ringkasan").strong());
+                                ui.label(RichText::new("Context & Summary").strong());
                                 ui.add_space(theme::SP_1);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
@@ -276,7 +276,7 @@ impl IrisApp {
                                 ui.add_space(theme::SP_1);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new("Provider default")
+                                        RichText::new("Default provider")
                                             .size(theme::SMALL_SIZE)
                                             .color(theme::MUTED),
                                     );
@@ -330,7 +330,7 @@ impl IrisApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "OpenAI-compatible base URL (jalur API resmi)",
+                                            "OpenAI-compatible base URL (official API path)",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -422,7 +422,7 @@ impl IrisApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Iris tidak mengekstrak cookie/session web. Provider gratis hanya lewat jalur resmi yang didukung (MCP, CLI agent, atau API resmi).",
+                                            "Iris does not extract web cookies/sessions. Free providers are only used via supported official paths (MCP, CLI agents, or official APIs).",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -431,13 +431,13 @@ impl IrisApp {
                                 );
                             });
 
-                            settings_section(ui, "Kredensial", |ui| {
-                                ui.label(RichText::new("Kredensial Provider & Status").strong());
+                            settings_section(ui, "Credentials", |ui| {
+                                ui.label(RichText::new("Provider Credentials & Status").strong());
                                 ui.add_space(theme::SP_1);
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "API key disimpan di Windows Credential Manager (service 'Iris'), tidak pernah ditulis ke config.toml atau SQLite. Env var tetap diprioritaskan bila diatur.",
+                                            "API keys are stored in Windows Credential Manager (service 'Iris') and never written to config.toml or SQLite. Env vars still take priority when set.",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -484,32 +484,32 @@ impl IrisApp {
                                         report.descriptor.capabilities.join(", ");
                                     let usage = if report.usage.requests > 0 {
                                         format!(
-                                            "Usage: {} request · {} prompt + {} completion = {} token",
+                                            "Usage: {} requests · {} prompt + {} completion = {} tokens",
                                             report.usage.requests,
                                             report.usage.prompt_tokens,
                                             report.usage.completion_tokens,
                                             report.usage.total_tokens
                                         )
                                     } else {
-                                        "Usage: belum ada data token".to_string()
+                                        "Usage: no token data yet".to_string()
                                     };
                                     ui.label(
                                         RichText::new(format!(
-                                            "Kemampuan: {capabilities} · {usage}"
+                                            "Capabilities: {capabilities} · {usage}"
                                         ))
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
                                     );
                                     if let Some(env) = &report.env_var {
                                         let env_state = if report.env_configured {
-                                            "terdeteksi"
+                                            "detected"
                                         } else {
-                                            "belum diatur"
+                                            "not set"
                                         };
                                         let cred_state = if report.credential_stored {
-                                            "tersimpan"
+                                            "stored"
                                         } else {
-                                            "belum ada"
+                                            "none"
                                         };
                                         ui.label(
                                             RichText::new(format!(
@@ -540,14 +540,14 @@ impl IrisApp {
                                             ui.add(
                                                 egui::TextEdit::singleline(input)
                                                     .password(true)
-                                                    .hint_text("Tempel API key...")
+                                                    .hint_text("Paste API key...")
                                                     .desired_width(250.0),
                                             );
                                             if ui
                                                 .add_enabled(
                                                     !input.trim().is_empty(),
                                                     widgets::secondary_button(
-                                                        "Simpan ke Credential Manager",
+                                                        "Save to Credential Manager",
                                                     ),
                                                 )
                                                 .clicked()
@@ -556,7 +556,7 @@ impl IrisApp {
                                             }
                                             if report.credential_stored
                                                 && ui
-                                                    .add(widgets::danger_button("Hapus"))
+                                                    .add(widgets::danger_button("Delete"))
                                                     .clicked()
                                             {
                                                 *remove_flag = true;
@@ -564,6 +564,106 @@ impl IrisApp {
                                         });
                                     }
                                 }
+                            });
+
+                            settings_section(ui, "Claude in Chrome", |ui| {
+                                ui.label(RichText::new("Claude 1-4 accounts (read-only panels)").strong());
+                                ui.add_space(theme::SP_1);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(
+                                            "Link each Claude account manually to one Chrome profile. Click + Add Account and choose a profile in the picker; it becomes the next free Claude number. Iris reads only Chrome Local State metadata (never cookies, never automates the browser). Removing an account frees its Claude number without shifting the others.",
+                                        )
+                                        .size(theme::SMALL_SIZE)
+                                        .color(theme::MUTED),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(theme::SP_2);
+                                for slot in iris_common::CLAUDE_ACCOUNT_SLOTS {
+                                    let label = iris_common::claude_account_id(slot)
+                                        .and_then(iris_common::claude_panel_label)
+                                        .unwrap_or("Claude");
+                                    let binding = claude_bindings.iter().find(|b| b.slot == slot);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{label}:"))
+                                                .size(theme::SMALL_SIZE)
+                                                .strong(),
+                                        );
+                                        if let Some(binding) = binding {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} {}",
+                                                    "\u{2192}", binding.profile_name
+                                                ))
+                                                .size(theme::SMALL_SIZE)
+                                                .color(theme::SUCCESS),
+                                            );
+                                            if binding.profile_name != binding.profile_key {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "[key: {}]",
+                                                        binding.profile_key
+                                                    ))
+                                                    .size(theme::SMALL_SIZE)
+                                                    .color(theme::MUTED),
+                                                );
+                                            }
+                                            if ui
+                                                .add(widgets::danger_button("Remove"))
+                                                .on_hover_text(format!(
+                                                    "Unlink this Chrome profile from {label} and free the slot"
+                                                ))
+                                                .clicked()
+                                            {
+                                                remove_profile_slot = Some(slot);
+                                            }
+                                        } else {
+                                            ui.label(
+                                                RichText::new("Not set")
+                                                    .size(theme::SMALL_SIZE)
+                                                    .color(theme::MUTED),
+                                            );
+                                        }
+                                    });
+                                }
+                                ui.add_space(theme::SP_2);
+                                let next_free = iris_common::CLAUDE_ACCOUNT_SLOTS
+                                    .iter()
+                                    .copied()
+                                    .find(|slot| {
+                                        !claude_bindings.iter().any(|b| b.slot == *slot)
+                                    });
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            next_free.is_some(),
+                                            widgets::secondary_button("+ Add Account"),
+                                        )
+                                        .clicked()
+                                    {
+                                        open_chrome_picker = true;
+                                    }
+                                    if let Some(slot) = next_free {
+                                        let label = iris_common::claude_account_id(slot)
+                                            .and_then(iris_common::claude_panel_label)
+                                            .unwrap_or("Claude");
+                                        ui.label(
+                                            RichText::new(format!("Next available: {label}"))
+                                                .size(theme::SMALL_SIZE)
+                                                .color(theme::MUTED),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new(
+                                                "All 4 Claude slots are in use. Remove one to choose another Chrome profile.",
+                                            )
+                                            .size(theme::SMALL_SIZE)
+                                            .color(theme::MUTED),
+                                        );
+                                    }
+                                });
                             });
 
                             settings_section(ui, "Bridge", |ui| {
@@ -589,7 +689,7 @@ impl IrisApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Bridge adalah proses background terpisah. Iris otomatis menjalankan daemon (dan relay remote bila URL diisi) saat dibuka; autostart login Windows menjalankan daemon.",
+                                            "Bridge is a separate background process. Iris automatically starts the daemon (and remote relay if a URL is set) on launch; Windows login autostart starts the daemon.",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -600,32 +700,32 @@ impl IrisApp {
                                 ui.horizontal(|ui| {
                                     if widgets::toggle_switch(ui, self.autostart)
                                         .on_hover_text(
-                                            "Aktifkan atau nonaktifkan autostart Iris Bridge saat login Windows",
+                                            "Enable or disable Iris Bridge autostart at Windows login",
                                         )
                                         .clicked()
                                     {
                                         autostart_toggle = true;
                                     }
-                                    ui.label("Autostart Iris Bridge (login Windows)");
+                                    ui.label("Autostart Iris Bridge (Windows login)");
                                 });
                                 ui.add_space(theme::SP_2);
                                 ui.separator();
                                 ui.add_space(theme::SP_2);
                                 ui.label(
-                                    RichText::new("Relay remote MCP (Vercel, untuk Claude)")
+                                    RichText::new("Remote MCP relay (Vercel, for Claude)")
                                         .size(theme::SMALL_SIZE)
                                         .strong()
                                         .color(theme::MUTED),
                                 );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut settings.bridge.relay_url)
-                                        .hint_text("https://project-anda.vercel.app")
+                                        .hint_text("https://your-project.vercel.app")
                                         .desired_width(f32::INFINITY),
                                 );
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Bila diisi, Iris menjalankan `iris-bridge relay <url>` otomatis saat dibuka. Simpan token worker dengan `iris-bridge relay store-token`; perubahan URL berlaku setelah Iris dibuka ulang.",
+                                            "If set, Iris automatically runs `iris-bridge relay <url>` on launch. Store the worker token with `iris-bridge relay store-token`; URL changes take effect after reopening Iris.",
                                         )
                                         .size(theme::SMALL_SIZE)
                                         .color(theme::MUTED),
@@ -636,7 +736,7 @@ impl IrisApp {
                                 ui.separator();
                                 ui.add_space(theme::SP_2);
                                 ui.label(
-                                    RichText::new("Lokasi data")
+                                    RichText::new("Data location")
                                         .size(theme::SMALL_SIZE)
                                         .strong()
                                         .color(theme::MUTED),
@@ -699,6 +799,48 @@ impl IrisApp {
         if autostart_toggle {
             self.toggle_autostart();
         }
+        if open_chrome_picker {
+            let next_free = iris_common::CLAUDE_ACCOUNT_SLOTS
+                .iter()
+                .copied()
+                .find(|slot| {
+                    !self
+                        .claude_profile_bindings
+                        .iter()
+                        .any(|b| b.slot == *slot)
+                });
+            self.chrome_picker_target_slot = next_free;
+            self.chrome_picker_error = None;
+            if next_free.is_some() {
+                match iris_platform::read_chrome_profiles() {
+                    Ok(profiles) => {
+                        self.chrome_profiles = profiles;
+                        self.chrome_picker_open = true;
+                    }
+                    Err(error) => {
+                        self.chrome_profiles.clear();
+                        self.chrome_picker_error =
+                            Some(format!("Could not read Chrome profiles: {error}"));
+                        self.chrome_picker_open = true;
+                    }
+                }
+            }
+        }
+        if let Some(slot) = remove_profile_slot {
+            match self.core.remove_claude_chrome_profile(slot) {
+                Ok(Some(binding)) => {
+                    self.set_notice(format!(
+                        "Removed Chrome profile '{}' from Claude {}. Claude {} is now available.",
+                        binding.profile_name, binding.slot, binding.slot
+                    ));
+                    if let Ok(bindings) = self.core.claude_chrome_profiles() {
+                        self.claude_profile_bindings = bindings;
+                    }
+                }
+                Ok(None) => self.set_notice(format!("Claude {slot} is already empty.")),
+                Err(error) => self.set_error(error),
+            }
+        }
     }
 }
 
@@ -714,11 +856,11 @@ fn settings_section(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)
 
 fn provider_status_label(status: &str) -> String {
     if status == "ready" {
-        "siap".to_string()
+        "ready".to_string()
     } else if status == "not_installed" {
-        "belum terpasang".to_string()
+        "not installed".to_string()
     } else if let Some(env) = status.strip_prefix("needs_api_key:") {
-        format!("butuh API key ({env})")
+        format!("needs API key ({env})")
     } else {
         status.to_string()
     }
@@ -726,12 +868,12 @@ fn provider_status_label(status: &str) -> String {
 
 fn auth_kind_label(kind: &str) -> &'static str {
     match kind {
-        "none" => "tanpa akun",
-        "cli" => "login CLI",
+        "none" => "no account",
+        "cli" => "CLI login",
         "env" => "environment variable",
         "credential_manager" => "Windows Credential Manager",
-        "missing" => "belum diatur",
-        _ => "tidak diketahui",
+        "missing" => "not set",
+        _ => "unknown",
     }
 }
 
@@ -826,8 +968,8 @@ fn permission_label(action: PermissionAction) -> &'static str {
 
 fn permission_hint(action: PermissionAction) -> &'static str {
     match action {
-        PermissionAction::Allow => "Izinkan tanpa persetujuan",
-        PermissionAction::Ask => "Minta persetujuan di desktop",
-        PermissionAction::Deny => "Selalu tolak",
+        PermissionAction::Allow => "Allow without approval",
+        PermissionAction::Ask => "Require approval in desktop",
+        PermissionAction::Deny => "Always deny",
     }
 }

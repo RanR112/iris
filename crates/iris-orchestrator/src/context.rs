@@ -195,18 +195,18 @@ pub fn extractive_summary(messages: &[Message], max_chars: usize) -> String {
         selected.extend(relevant.iter().copied());
     }
     let omitted = relevant.len().saturating_sub(selected.len());
-    let mut lines = vec![format!("Ringkasan {} pesan:", relevant.len())];
+    let mut lines = vec![format!("Summary of {} messages:", relevant.len())];
     if omitted > 0 {
-        lines.push(format!("({omitted} pesan tengah tidak ditampilkan)"));
+        lines.push(format!("({omitted} middle messages omitted)"));
     }
     let max_chars = max_chars.max(200);
     let mut used = lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
     for message in selected {
         let role = match message.role {
-            Role::User => "Pengguna",
-            Role::Assistant => "Asisten",
+            Role::User => "User",
+            Role::Assistant => "Assistant",
             Role::Tool => "Tool",
-            Role::System => "Sistem",
+            Role::System => "System",
         };
         let compact = message
             .content

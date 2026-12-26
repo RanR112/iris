@@ -23,7 +23,7 @@ impl IrisApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Cari lintas judul/ringkasan percakapan, riwayat pesan, dan memori (global + percakapan).",
+                                "Search across conversation titles/summaries, message history, and memory (global + conversation).",
                             )
                             .size(theme::BODY_SIZE)
                             .color(theme::MUTED),
@@ -38,7 +38,7 @@ impl IrisApp {
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.search_query)
                                     .desired_width(460.0)
-                                    .hint_text("Kata kunci pencarian..."),
+                                    .hint_text("Search keywords..."),
                             );
                             if resp.lost_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -46,7 +46,7 @@ impl IrisApp {
                                 run = true;
                             }
                             if ui
-                                .add(widgets::primary_button("Cari"))
+                                .add(widgets::primary_button("Search"))
                                 .clicked()
                             {
                                 run = true;
@@ -59,12 +59,12 @@ impl IrisApp {
                         ui.set_width(ui.available_width());
                         widgets::section_title(
                             ui,
-                            format!("Percakapan ({})", conversations.len()),
+                            format!("Conversations ({})", conversations.len()),
                         );
                         ui.add_space(theme::SP_1);
                         if conversations.is_empty() {
                             ui.label(
-                                RichText::new("Tidak ada judul/ringkasan yang cocok.")
+                                RichText::new("No matching titles/summaries.")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
@@ -85,7 +85,7 @@ impl IrisApp {
                                 ui,
                                 &conv.title,
                                 &snippet,
-                                Some("Buka"),
+                                Some("Open"),
                             ) {
                                 open_conversation = Some(conv.id.clone());
                             }
@@ -95,11 +95,11 @@ impl IrisApp {
                     ui.add_space(theme::SP_4);
                     widgets::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        widgets::section_title(ui, format!("Pesan ({})", messages.len()));
+                        widgets::section_title(ui, format!("Messages ({})", messages.len()));
                         ui.add_space(theme::SP_1);
                         if messages.is_empty() {
                             ui.label(
-                                RichText::new("Tidak ada pesan yang cocok.")
+                                RichText::new("No matching messages.")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
@@ -116,7 +116,7 @@ impl IrisApp {
                                 hit.message.role.as_str()
                             );
                             let snippet = truncate_chars(&hit.message.content, 260);
-                            if search_item_row(ui, &title, &snippet, Some("Buka")) {
+                            if search_item_row(ui, &title, &snippet, Some("Open")) {
                                 open_conversation = Some(hit.message.conversation_id.clone());
                             }
                         }
@@ -125,11 +125,11 @@ impl IrisApp {
                     ui.add_space(theme::SP_4);
                     widgets::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        widgets::section_title(ui, format!("Memori ({})", memory.len()));
+                        widgets::section_title(ui, format!("Memory ({})", memory.len()));
                         ui.add_space(theme::SP_1);
                         if memory.is_empty() {
                             ui.label(
-                                RichText::new("Tidak ada memori yang cocok.")
+                                RichText::new("No matching memory.")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
@@ -142,11 +142,11 @@ impl IrisApp {
                             ui.add_space(theme::SP_2);
                             let scope = match item.scope {
                                 MemoryScope::Global => "global",
-                                MemoryScope::Conversation => "percakapan",
+                                MemoryScope::Conversation => "conversation",
                             };
                             let snippet =
                                 format!("{} · {}", scope, truncate_chars(&item.content, 260));
-                            let action = item.conversation_id.as_ref().map(|_| "Buka");
+                            let action = item.conversation_id.as_ref().map(|_| "Open");
                             if search_item_row(ui, &item.key, &snippet, action)
                                 && let Some(conv_id) = &item.conversation_id
                             {

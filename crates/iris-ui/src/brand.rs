@@ -11,6 +11,25 @@ pub const APP_TITLE: &str = "Iris — Universal AI Harness";
 const LOGO_PNG: &[u8] = include_bytes!("../../../resources/icons/iris-logo.png");
 const ICON_PADDING_RATIO: f32 = 0.90;
 
+const PROVIDER_LOGOS: &[(&str, &[u8])] = &[
+    (
+        "opencode",
+        include_bytes!("../../../logo-provider/opencode.png"),
+    ),
+    (
+        "claude",
+        include_bytes!("../../../logo-provider/claude.png"),
+    ),
+    (
+        "chatgpt",
+        include_bytes!("../../../logo-provider/chatgpt.png"),
+    ),
+    (
+        "gemini",
+        include_bytes!("../../../logo-provider/gemini.png"),
+    ),
+];
+
 fn logo_image() -> &'static image::RgbaImage {
     static LOGO: OnceLock<image::RgbaImage> = OnceLock::new();
     LOGO.get_or_init(|| {
@@ -64,4 +83,72 @@ pub fn load_logo_texture(ctx: &Context) -> TextureHandle {
         resized.as_raw(),
     );
     ctx.load_texture("iris-logo", color_image, TextureOptions::LINEAR)
+}
+
+/// Map a provider id (or provider-family alias) to an embedded provider logo.
+pub fn provider_logo_key(provider_id: &str) -> Option<&'static str> {
+    let id = provider_id.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return None;
+    }
+    if id.contains("opencode") {
+        Some("opencode")
+    } else if id.contains("claude") || id.contains("anthropic") {
+        Some("claude")
+    } else if id.contains("gemini") || id.contains("google") {
+        Some("gemini")
+    } else if id.contains("openai")
+        || id.contains("chatgpt")
+        || id.contains("codex")
+        || id.contains("gpt")
+    {
+        Some("chatgpt")
+    } else {
+        None
+    }
+}
+
+/// Embedded provider logos loaded once at startup. Providers without a logo
+/// fall back to a painted monogram badge.
+pub struct ProviderLogos {
+    textures: Vec<(&'static str, TextureHandle)>,
+}
+
+impl ProviderLogos {
+    pub fn load(ctx: &Context) -> Self {
+        const TEXTURE_SIZE: u32 = 64;
+        let textures = PROVIDER_LOGOS
+            .iter()
+            .filter_map(|(key, bytes)| {
+                let source = image::load_from_memory(bytes).ok()?.to_rgba8();
+                let resized = image::imageops::resize(
+                    &source,
+                    TEXTURE_SIZE,
+                    TEXTURE_SIZE,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                let color_image = ColorImage::from_rgba_unmultiplied(
+                    [TEXTURE_SIZE as usize, TEXTURE_SIZE as usize],
+                    resized.as_raw(),
+                );
+                Some((
+                    *key,
+                    ctx.load_texture(
+                        format!("provider-logo-{key}"),
+                        color_image,
+                        TextureOptions::LINEAR,
+                    ),
+                ))
+            })
+            .collect();
+        Self { textures }
+    }
+
+    pub fn texture(&self, provider_id: &str) -> Option<&TextureHandle> {
+        let key = provider_logo_key(provider_id)?;
+        self.textures
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, texture)| texture)
+    }
 }

@@ -10,6 +10,7 @@ export interface RelayConfig {
   mcpToken: string;
   workerToken: string;
   waitMs: number;
+  gatewayIdentitySecret?: string;
 }
 
 export interface RelayRuntime {
@@ -60,7 +61,12 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
     waitMs = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, Math.round(parsed)));
   }
 
-  return { mcpToken, workerToken, waitMs };
+  const gatewayIdentitySecret = env.IRIS_GATEWAY_IDENTITY_SECRET?.trim() || undefined;
+  if (gatewayIdentitySecret && gatewayIdentitySecret.length < 32) {
+    throw new Error("IRIS_GATEWAY_IDENTITY_SECRET must be at least 32 characters");
+  }
+
+  return { mcpToken, workerToken, waitMs, gatewayIdentitySecret };
 }
 
 let memoryStoreSingleton: MemoryRelayStore | undefined;

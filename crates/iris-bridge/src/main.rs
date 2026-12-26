@@ -75,7 +75,7 @@ async fn main() -> Result<()> {
                     run_relay(core, Some(other.to_string())).await
                 }
                 Some(other) => bail!(
-                    "argumen relay tidak dikenal: {other}. Pakai `iris-bridge relay [https://...]`, `store-token`, atau `clear-token`."
+                    "unknown relay argument: {other}. Use `iris-bridge relay [https://...]`, `store-token`, or `clear-token`."
                 ),
                 None => {
                     let core = Arc::new(IrisCore::init().context("initializing Iris Core")?);

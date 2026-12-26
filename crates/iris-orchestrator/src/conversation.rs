@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use iris_common::{
-    BridgeEvent, Conversation, ConversationLink, MemoryItem, MemoryScope, Message, Role, now_ms,
+    BridgeEvent, ChatViewMode, Conversation, ConversationLink, MemoryItem, MemoryScope, Message,
+    Role, now_ms,
 };
 use iris_database::NewInitialMessage;
 use iris_memory::MemoryService;
@@ -89,6 +90,10 @@ impl ConversationService {
         Ok(self.db.rename_conversation(id, title)?)
     }
 
+    pub fn set_view_mode(&self, id: &str, mode: ChatViewMode) -> Result<Conversation> {
+        Ok(self.db.set_conversation_view_mode(id, mode)?)
+    }
+
     pub fn set_active_conversation(&self, id: &str) -> Result<()> {
         Ok(self.db.set_active_conversation(id)?)
     }
@@ -123,6 +128,46 @@ impl ConversationService {
             created_at: now_ms(),
         };
         Ok(self.db.append_message_with_event(&message)?)
+    }
+
+    /// Append one Claude-in-Chrome message. These messages are only accepted
+    /// while `conversation_id` is the currently shared conversation, and their
+    /// provider/account are assigned by the server from the verified account
+    /// identity rather than from client-supplied tool arguments.
+    pub fn append_claude_message(
+        &self,
+        account_id: &str,
+        conversation_id: &str,
+        role: Role,
+        content: &str,
+        client_idempotency_key: Option<&str>,
+    ) -> Result<(Message, bool)> {
+        if !iris_common::is_claude_account_id(account_id) {
+            bail!("unknown Claude account identity: {account_id}");
+        }
+        if !matches!(role, Role::User | Role::Assistant) {
+            bail!("Claude-in-Chrome may only save user and assistant messages");
+        }
+        if content.trim().is_empty() {
+            bail!("message content must not be empty");
+        }
+        let key = client_idempotency_key
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Claude-in-Chrome messages require an idempotency_key"))?;
+        let scoped_key = format!("claude:{account_id}:{key}");
+        let message = Message {
+            id: iris_common::new_id("msg"),
+            conversation_id: conversation_id.to_string(),
+            role,
+            provider: Some(account_id.to_string()),
+            account_id: Some(account_id.to_string()),
+            source: "claude_chrome".to_string(),
+            content: content.to_string(),
+            idempotency_key: Some(scoped_key),
+            created_at: now_ms(),
+        };
+        Ok(self.db.append_message_if_shared_with_event(&message)?)
     }
 
     pub fn messages(&self, conversation_id: &str, limit: Option<usize>) -> Result<Vec<Message>> {

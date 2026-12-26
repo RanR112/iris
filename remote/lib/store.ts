@@ -9,6 +9,8 @@ export interface RelayJob {
   id: string;
   tool: string;
   arguments: Record<string, unknown>;
+  /** Server-verified Claude-in-Chrome account identity, separate from args. */
+  claudeAccount?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -60,6 +62,9 @@ export function isRelayJob(value: unknown): value is RelayJob {
     value.tool.length > 0 &&
     value.tool.length <= 96 &&
     isRecord(value.arguments) &&
+    (value.claudeAccount === undefined ||
+      (typeof value.claudeAccount === "string" &&
+        /^claude-[1-4]$/.test(value.claudeAccount))) &&
     typeof value.createdAt === "number" &&
     Number.isFinite(value.createdAt) &&
     typeof value.expiresAt === "number" &&

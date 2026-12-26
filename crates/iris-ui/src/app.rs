@@ -1,16 +1,18 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use egui::Margin;
 use iris_common::{
-    Approval, Conversation, ConversationLink, IrisConfig, MemoryItem, MemoryScope, Message,
-    ProviderDescriptor, ToolExecution,
+    Approval, ChatViewMode, ClaudeChromeProfileBinding, Conversation, ConversationLink, IrisConfig,
+    MemoryItem, MemoryScope, Message, ProviderDescriptor, Role, ToolExecution,
+    is_claude_panel_provider,
 };
 use iris_core::{
     IrisCore, ProviderReport, SearchHit, SendMessageOutcome, ToolInfo, ToolRequestResult,
 };
-use iris_platform::CredentialStore;
+use iris_platform::{ChromeProfileSummary, CredentialStore};
 use tray_icon::TrayIcon;
 
 use crate::{brand, theme};
@@ -29,15 +31,17 @@ impl View {
         match self {
             Self::Chat => "Chat",
             Self::Tools => "Tools",
-            Self::Memory => "Memori",
-            Self::Search => "Cari",
-            Self::Settings => "Pengaturan",
+            Self::Memory => "Memory",
+            Self::Search => "Search",
+            Self::Settings => "Settings",
         }
     }
 }
 
 mod approval;
 mod chat;
+mod chat_view;
+mod claude_chrome;
 mod memory;
 mod search;
 mod settings;
@@ -49,12 +53,16 @@ pub struct IrisApp {
     core: IrisCore,
     runtime: tokio::runtime::Runtime,
     logo: egui::TextureHandle,
+    provider_logos: brand::ProviderLogos,
     conversations: Vec<Conversation>,
     active_id: Option<String>,
     shared_id: Option<String>,
     messages: Vec<Message>,
     input: String,
     selected_provider: String,
+    active_tabs: HashMap<String, String>,
+    unread_providers: HashSet<(String, String)>,
+    pending_send: Option<chat_view::PendingSend>,
     providers: Vec<ProviderDescriptor>,
     provider_reports: Vec<ProviderReport>,
     view: View,
@@ -105,7 +113,15 @@ pub struct IrisApp {
     last_bridge_check: Instant,
     last_event_poll: Instant,
 
+    chrome_profiles: Vec<ChromeProfileSummary>,
+    claude_profile_bindings: Vec<ClaudeChromeProfileBinding>,
+    chrome_picker_open: bool,
+    chrome_picker_target_slot: Option<u8>,
+    chrome_picker_error: Option<String>,
+
     scroll_to_bottom: bool,
+    scroll_to_active_tab: bool,
+    last_tab_panel_width: f32,
     last_message_count: usize,
 }
 
@@ -137,12 +153,16 @@ impl IrisApp {
             core,
             runtime,
             logo,
+            provider_logos: brand::ProviderLogos::load(ctx),
             conversations: Vec::new(),
             active_id: None,
             shared_id: None,
             messages: Vec::new(),
             input: String::new(),
             selected_provider,
+            active_tabs: HashMap::new(),
+            unread_providers: HashSet::new(),
+            pending_send: None,
             providers: Vec::new(),
             provider_reports: Vec::new(),
             view: View::Chat,
@@ -179,12 +199,19 @@ impl IrisApp {
             preferred_provider: None,
             _tray: build_tray_icon(ctx),
             bridge_online: false,
-            bridge_detail: "Belum dicek".to_string(),
+            bridge_detail: "Not checked yet".to_string(),
             bridge_rx: None,
             bridge_action_rx: None,
             last_bridge_check: Instant::now() - Duration::from_secs(10),
             last_event_poll: Instant::now() - Duration::from_secs(10),
+            chrome_profiles: Vec::new(),
+            claude_profile_bindings: Vec::new(),
+            chrome_picker_open: false,
+            chrome_picker_target_slot: None,
+            chrome_picker_error: None,
             scroll_to_bottom: false,
+            scroll_to_active_tab: false,
+            last_tab_panel_width: 0.0,
             last_message_count: 0,
         };
         let _ = app.core.recover_events();
@@ -195,6 +222,7 @@ impl IrisApp {
             ensure_relay_worker(relay_url).await;
         });
         app.refresh();
+        app.sync_provider_to_active_tab();
         app
     }
 
@@ -212,6 +240,9 @@ impl IrisApp {
             Err(e) => self.set_error(e),
         }
         self.shared_id = self.core.active_conversation().ok().flatten().map(|c| c.id);
+        if let Ok(bindings) = self.core.claude_chrome_profiles() {
+            self.claude_profile_bindings = bindings;
+        }
         if self.active_id.is_none() {
             self.active_id = self
                 .shared_id
@@ -234,6 +265,7 @@ impl IrisApp {
             self.last_message_count = self.messages.len();
             self.scroll_to_bottom = true;
         }
+        self.clear_active_tab_unread();
         match self.core.provider_reports() {
             Ok(reports) => {
                 self.providers = reports.iter().map(|r| r.descriptor.clone()).collect();
@@ -284,6 +316,152 @@ impl IrisApp {
             .unwrap_or_else(|| self.core.default_provider())
     }
 
+    fn chat_mode(&self, conversation_id: &str) -> ChatViewMode {
+        self.conversations
+            .iter()
+            .find(|c| c.id == conversation_id)
+            .map(|c| c.view_mode)
+            .unwrap_or_default()
+    }
+
+    /// Opening the tab you are already looking at clears its unread marker.
+    fn clear_active_tab_unread(&mut self) {
+        if self.view != View::Chat {
+            return;
+        }
+        let Some(conv_id) = self.active_id.clone() else {
+            return;
+        };
+        if self.chat_mode(&conv_id) != ChatViewMode::PerProvider {
+            return;
+        }
+        let pending = self
+            .pending_send
+            .as_ref()
+            .filter(|p| p.conversation_id == conv_id);
+        let tabs = chat_view::provider_tabs(&self.messages, pending, &conv_id);
+        let stored = self.active_tabs.get(&conv_id).map(String::as_str);
+        if let Some(tab) =
+            chat_view::effective_active_tab(&tabs, stored, &self.messages, pending, &conv_id)
+        {
+            self.unread_providers.remove(&(conv_id, tab));
+        }
+    }
+
+    fn set_chat_mode(&mut self, mode: ChatViewMode) {
+        let Some(conv_id) = self.active_id.clone() else {
+            return;
+        };
+        if self.chat_mode(&conv_id) == mode {
+            return;
+        }
+        match self.core.set_chat_view_mode(&conv_id, mode) {
+            Ok(updated) => {
+                if let Some(existing) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
+                    *existing = updated;
+                }
+                self.scroll_to_bottom = true;
+                if mode == ChatViewMode::PerProvider {
+                    self.scroll_to_active_tab = true;
+                    let pending = self
+                        .pending_send
+                        .as_ref()
+                        .filter(|p| p.conversation_id == conv_id);
+                    let tabs = chat_view::provider_tabs(&self.messages, pending, &conv_id);
+                    // Entering the mode always focuses the provider of the last answer.
+                    let tab = chat_view::default_active_tab(&self.messages, pending, &conv_id)
+                        .filter(|provider| tabs.iter().any(|t| t.provider_id == *provider))
+                        .or_else(|| tabs.first().map(|t| t.provider_id.clone()));
+                    if let Some(tab) = tab {
+                        self.active_tabs.insert(conv_id.clone(), tab.clone());
+                        self.unread_providers.remove(&(conv_id, tab.clone()));
+                        // Panel Claude 1-4 hanya-baca: jangan jadikan tujuan composer.
+                        if !is_claude_panel_provider(&tab) {
+                            self.selected_provider = tab;
+                        }
+                    }
+                }
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    /// When opening a Per Provider chat, the composer starts on the active
+    /// tab's provider so the destination matches what is being viewed.
+    fn sync_provider_to_active_tab(&mut self) {
+        let Some(conv_id) = self.active_id.clone() else {
+            return;
+        };
+        if self.chat_mode(&conv_id) != ChatViewMode::PerProvider {
+            return;
+        }
+        self.scroll_to_active_tab = true;
+        let tab = {
+            let pending = self
+                .pending_send
+                .as_ref()
+                .filter(|p| p.conversation_id == conv_id);
+            let tabs = chat_view::provider_tabs(&self.messages, pending, &conv_id);
+            let stored = self.active_tabs.get(&conv_id).map(String::as_str);
+            chat_view::effective_active_tab(&tabs, stored, &self.messages, pending, &conv_id)
+        };
+        if let Some(tab) = tab
+            && !is_claude_panel_provider(&tab)
+        {
+            self.selected_provider = tab;
+        }
+    }
+
+    fn activate_tab(&mut self, provider_id: &str) {
+        let Some(conv_id) = self.active_id.clone() else {
+            return;
+        };
+        self.active_tabs
+            .insert(conv_id.clone(), provider_id.to_string());
+        self.unread_providers
+            .remove(&(conv_id, provider_id.to_string()));
+        self.scroll_to_bottom = true;
+        self.scroll_to_active_tab = true;
+        self.change_provider(provider_id);
+    }
+
+    fn change_provider(&mut self, new_provider: &str) {
+        // Panel Claude 1-4 tidak dapat dipilih, dikirimi pesan, atau di-handoff.
+        if is_claude_panel_provider(new_provider) {
+            return;
+        }
+        if new_provider == self.selected_provider {
+            return;
+        }
+        let previous = self.selected_provider.clone();
+        self.selected_provider = new_provider.to_string();
+        if previous != "auto"
+            && new_provider != "auto"
+            && !self.messages.is_empty()
+            && let Some(id) = self.active_id.clone()
+        {
+            let ready = self
+                .providers
+                .iter()
+                .any(|p| p.id == new_provider && p.status == "ready");
+            if ready {
+                match self.core.handoff_conversation(
+                    &id,
+                    new_provider,
+                    Some("Provider selected via Iris Desktop"),
+                ) {
+                    Ok(outcome) => self.set_notice(format!(
+                        "Handoff {} → {} recorded (event {}).",
+                        outcome.from_provider.as_deref().unwrap_or("?"),
+                        outcome.to_provider,
+                        outcome.event_id
+                    )),
+                    Err(e) => self.set_error(e),
+                }
+            }
+        }
+    }
+
     fn new_chat(&mut self) {
         match self.core.create_conversation("New chat", "harness") {
             Ok(conv) => {
@@ -301,6 +479,7 @@ impl IrisApp {
             self.active_id = Some(id.to_string());
             self.last_message_count = usize::MAX;
             self.refresh();
+            self.sync_provider_to_active_tab();
         }
     }
 
@@ -308,11 +487,11 @@ impl IrisApp {
         let result = if self.shared_id.as_deref() == Some(id) {
             self.core
                 .clear_active_conversation()
-                .map(|_| "Berhenti dibagikan ke MCP".to_string())
+                .map(|_| "Stopped sharing to MCP".to_string())
         } else {
             self.core
                 .set_active_conversation(id)
-                .map(|_| "Percakapan ditandai aktif untuk MCP".to_string())
+                .map(|_| "Conversation marked active for MCP".to_string())
         };
         match result {
             Ok(msg) => {
@@ -338,9 +517,32 @@ impl IrisApp {
             return;
         };
         let provider_id = self.selected_provider.clone();
+        if is_claude_panel_provider(&provider_id) {
+            return;
+        }
+        let resolved_provider = (provider_id != "auto").then(|| provider_id.clone());
         self.input.clear();
         self.error = None;
         self.sending_conversation = Some(conv_id.clone());
+        self.pending_send = Some(chat_view::PendingSend {
+            conversation_id: conv_id.clone(),
+            requested_provider: provider_id.clone(),
+            resolved_provider: resolved_provider.clone(),
+            content: content.clone(),
+            state: chat_view::PendingState::Sending,
+            user_message_persisted: false,
+            base_message_count: self.messages.len(),
+        });
+        self.scroll_to_bottom = true;
+        if let Some(provider) = &resolved_provider
+            && self.chat_mode(&conv_id) == ChatViewMode::PerProvider
+        {
+            // A newly used provider's tab appears on first send and takes focus.
+            self.active_tabs.insert(conv_id.clone(), provider.clone());
+            self.unread_providers
+                .remove(&(conv_id.clone(), provider.clone()));
+            self.scroll_to_active_tab = true;
+        }
         let (tx, rx) = mpsc::channel();
         self.send_rx = Some(rx);
         let core = self.core.clone();
@@ -353,6 +555,132 @@ impl IrisApp {
         });
     }
 
+    /// Retry a failed send. When the failed question is already stored, only
+    /// the provider reply is regenerated (`retry_reply`) so the question is not
+    /// duplicated in history.
+    fn retry_current_send(&mut self) {
+        if self.sending_conversation.is_some() {
+            return;
+        }
+        let Some(pending) = self.pending_send.clone() else {
+            return;
+        };
+        let conv_id = pending.conversation_id.clone();
+        let content = pending.content.clone();
+        let provider_id = pending.requested_provider.clone();
+        if is_claude_panel_provider(&provider_id) {
+            return;
+        }
+        self.error = None;
+        if let Some(current) = self.pending_send.as_mut() {
+            current.state = chat_view::PendingState::Sending;
+        }
+        self.scroll_to_bottom = true;
+        self.sending_conversation = Some(conv_id.clone());
+        let (tx, rx) = mpsc::channel();
+        self.send_rx = Some(rx);
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let last = core
+                .messages(&conv_id, Some(1))
+                .ok()
+                .and_then(|messages| messages.into_iter().last());
+            let stored = last
+                .as_ref()
+                .is_some_and(|m| m.role == Role::User && m.content.trim() == content.trim());
+            let result = if stored {
+                core.retry_reply(&conv_id, None).await
+            } else {
+                core.send_message(&conv_id, &provider_id, &content, None)
+                    .await
+            }
+            .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+    }
+
+    /// While a send is in flight, pick up the stored user message (it is
+    /// persisted before the provider is called) so it appears immediately and
+    /// an `auto` send reveals its resolved provider.
+    fn poll_pending_user_message(&mut self) {
+        let Some(pending) = self.pending_send.clone() else {
+            return;
+        };
+        if pending.user_message_persisted
+            || self.sending_conversation.as_deref() != Some(pending.conversation_id.as_str())
+        {
+            return;
+        }
+        let Ok(messages) = self.core.messages(&pending.conversation_id, Some(500)) else {
+            return;
+        };
+        if messages.len() <= pending.base_message_count {
+            return;
+        }
+        let Some(stored_user) = messages[pending.base_message_count..]
+            .iter()
+            .find(|m| m.role == Role::User && m.content.trim() == pending.content.trim())
+        else {
+            return;
+        };
+        let resolved = stored_user.provider.clone();
+        if let Some(current) = self.pending_send.as_mut()
+            && current.conversation_id == pending.conversation_id
+        {
+            current.user_message_persisted = true;
+            if current.resolved_provider.is_none() {
+                current.resolved_provider = resolved.clone();
+            }
+        }
+        if self.active_id.as_deref() == Some(pending.conversation_id.as_str()) {
+            if let Some(provider) = &resolved
+                && self.chat_mode(&pending.conversation_id) == ChatViewMode::PerProvider
+            {
+                // `auto` resolved to a provider: focus its new tab while it answers.
+                self.active_tabs
+                    .insert(pending.conversation_id.clone(), provider.clone());
+                self.unread_providers
+                    .remove(&(pending.conversation_id.clone(), provider.clone()));
+                self.scroll_to_active_tab = true;
+            }
+            self.messages = messages;
+            self.last_message_count = self.messages.len();
+            self.scroll_to_bottom = true;
+        }
+    }
+
+    fn mark_pending_failed(&mut self, error: String) {
+        let Some(pending) = self.pending_send.clone() else {
+            return;
+        };
+        let conv_id = pending.conversation_id.clone();
+        let mut resolved = pending.resolved_provider.clone();
+        let mut persisted = pending.user_message_persisted;
+        if let Ok(messages) = self.core.messages(&conv_id, Some(500))
+            && messages.len() > pending.base_message_count
+            && let Some(stored_user) = messages[pending.base_message_count..]
+                .iter()
+                .find(|m| m.role == Role::User && m.content.trim() == pending.content.trim())
+        {
+            persisted = true;
+            if resolved.is_none() {
+                resolved = stored_user.provider.clone();
+            }
+        }
+        if let Some(current) = self.pending_send.as_mut()
+            && current.conversation_id == conv_id
+        {
+            current.state = chat_view::PendingState::Failed(error);
+            current.user_message_persisted = persisted;
+            current.resolved_provider = resolved;
+        }
+        if self.active_id.as_deref() == Some(conv_id.as_str()) {
+            self.refresh();
+            // The inline failure card is taller than the spinner it replaces.
+            self.scroll_to_bottom = true;
+        }
+    }
+
     fn request_selected_tool(&mut self) {
         if self.tool_busy.is_some() {
             return;
@@ -360,7 +688,7 @@ impl IrisApp {
         let args: serde_json::Value = match serde_json::from_str(&self.tool_args) {
             Ok(value) => value,
             Err(e) => {
-                self.set_error(format!("Argumen JSON tidak valid: {e}"));
+                self.set_error(format!("Invalid JSON arguments: {e}"));
                 return;
             }
         };
@@ -370,7 +698,7 @@ impl IrisApp {
         }
         let conv_id = self.active_id.clone();
         self.error = None;
-        self.tool_busy = Some(format!("Menjalankan {tool}..."));
+        self.tool_busy = Some(format!("Running {tool}..."));
         let (tx, rx) = mpsc::channel();
         self.tool_rx = Some(rx);
         let core = self.core.clone();
@@ -388,7 +716,7 @@ impl IrisApp {
             return;
         }
         self.error = None;
-        self.tool_busy = Some("Memproses persetujuan...".to_string());
+        self.tool_busy = Some("Processing approval...".to_string());
         let (tx, rx) = mpsc::channel();
         self.tool_rx = Some(rx);
         let core = self.core.clone();
@@ -396,7 +724,7 @@ impl IrisApp {
         let note = if approve {
             None
         } else {
-            Some("Ditolak lewat Iris Desktop".to_string())
+            Some("Rejected via Iris Desktop".to_string())
         };
         self.runtime.spawn(async move {
             let result = core
@@ -428,7 +756,7 @@ impl IrisApp {
             .map(str::to_string)
             .collect();
         if roots.is_empty() {
-            self.set_error("Minimal satu workspace root diperlukan.");
+            self.set_error("At least one workspace root is required.");
             return;
         }
         config.workspace.roots = roots;
@@ -455,7 +783,7 @@ impl IrisApp {
                 let relay_url = relay_url_from_config(&self.settings.bridge);
                 let pipe_name = self.settings.bridge.pipe_name.clone();
                 self.start_bridge_restart(pipe_name, relay_url);
-                self.set_notice("Konfigurasi disimpan; Iris Bridge direstart.");
+                self.set_notice("Configuration saved; Iris Bridge restarted.");
                 self.refresh();
             }
             Err(e) => self.set_error(e),
@@ -465,7 +793,7 @@ impl IrisApp {
     fn save_credential(&mut self, provider_id: &str, api_key: &str) {
         match self.core.store_provider_credential(provider_id, api_key) {
             Ok(()) => {
-                self.set_notice("API key disimpan di Windows Credential Manager.");
+                self.set_notice("API key saved to Windows Credential Manager.");
                 self.refresh();
             }
             Err(e) => self.set_error(e),
@@ -475,7 +803,7 @@ impl IrisApp {
     fn remove_credential(&mut self, provider_id: &str) {
         match self.core.remove_provider_credential(provider_id) {
             Ok(()) => {
-                self.set_notice("API key dihapus dari Windows Credential Manager.");
+                self.set_notice("API key removed from Windows Credential Manager.");
                 self.refresh();
             }
             Err(e) => self.set_error(e),
@@ -499,9 +827,9 @@ impl IrisApp {
             Ok(()) => {
                 self.autostart = iris_platform::autostart_enabled();
                 self.set_notice(if self.autostart {
-                    "Autostart Iris Bridge diaktifkan."
+                    "Iris Bridge autostart enabled."
                 } else {
-                    "Autostart Iris Bridge dinonaktifkan."
+                    "Iris Bridge autostart disabled."
                 });
             }
             Err(e) => self.set_error(e),
@@ -514,16 +842,70 @@ impl IrisApp {
                 Ok(result) => {
                     self.sending_conversation = None;
                     match result {
-                        Ok(_) => {
-                            self.set_notice("Balasan diterima.");
+                        Ok(outcome) => {
+                            let conv_id = outcome.user_message.conversation_id.clone();
+                            let provider_id = outcome
+                                .assistant_message
+                                .provider
+                                .clone()
+                                .unwrap_or_default();
+                            if self
+                                .pending_send
+                                .as_ref()
+                                .is_some_and(|p| p.conversation_id == conv_id)
+                            {
+                                self.pending_send = None;
+                            }
+                            self.set_notice("Reply received.");
                             self.refresh();
+                            let watching_conversation = self.view == View::Chat
+                                && self.active_id.as_deref() == Some(conv_id.as_str());
+                            let seen = if watching_conversation {
+                                if self.chat_mode(&conv_id) == ChatViewMode::Combined {
+                                    // The combined timeline shows every answer as it arrives.
+                                    true
+                                } else {
+                                    let pending = self
+                                        .pending_send
+                                        .as_ref()
+                                        .filter(|p| p.conversation_id == conv_id);
+                                    let tabs =
+                                        chat_view::provider_tabs(&self.messages, pending, &conv_id);
+                                    let stored = self.active_tabs.get(&conv_id).map(String::as_str);
+                                    chat_view::effective_active_tab(
+                                        &tabs,
+                                        stored,
+                                        &self.messages,
+                                        pending,
+                                        &conv_id,
+                                    )
+                                    .as_deref()
+                                        == Some(provider_id.as_str())
+                                }
+                            } else {
+                                false
+                            };
+                            if !provider_id.is_empty() && !seen {
+                                self.unread_providers.insert((conv_id, provider_id));
+                            }
                         }
-                        Err(e) => self.set_error(e),
+                        Err(e) => self.mark_pending_failed(e),
                     }
                 }
                 Err(TryRecvError::Empty) => self.send_rx = Some(rx),
-                Err(TryRecvError::Disconnected) => self.sending_conversation = None,
+                Err(TryRecvError::Disconnected) => {
+                    self.sending_conversation = None;
+                    if self.pending_send.as_ref().is_some_and(|p| p.is_sending()) {
+                        self.mark_pending_failed(
+                            "The connection to the provider worker closed unexpectedly."
+                                .to_string(),
+                        );
+                    }
+                }
             }
+        }
+        if self.sending_conversation.is_some() {
+            self.poll_pending_user_message();
         }
 
         if let Some(rx) = self.tool_rx.take() {
@@ -533,11 +915,11 @@ impl IrisApp {
                     match result {
                         Ok(outcome) => {
                             let msg = match outcome.status.as_str() {
-                                "pending_approval" => "Menunggu persetujuan Anda.".to_string(),
-                                "success" => "Tool berhasil dijalankan.".to_string(),
-                                "error" => "Tool selesai dengan error.".to_string(),
-                                "denied" => "Tool ditolak oleh policy.".to_string(),
-                                other => format!("Status tool: {other}"),
+                                "pending_approval" => "Waiting for your approval.".to_string(),
+                                "success" => "Tool completed successfully.".to_string(),
+                                "error" => "Tool finished with an error.".to_string(),
+                                "denied" => "Tool denied by policy.".to_string(),
+                                other => format!("Tool status: {other}"),
                             };
                             self.set_notice(msg);
                             self.refresh();
@@ -571,14 +953,14 @@ impl IrisApp {
                     Ok(value) if value.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
                         self.bridge_online = true;
                         let version = value["data"]["version"].as_str().unwrap_or("?");
-                        self.bridge_detail = format!("Iris Bridge v{version} aktif");
+                        self.bridge_detail = format!("Iris Bridge v{version} online");
                     }
                     Ok(value) => {
                         self.bridge_online = false;
                         self.bridge_detail = value
                             .get("error")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("bridge menolak permintaan")
+                            .unwrap_or("bridge rejected the request")
                             .to_string();
                     }
                     Err(e) => {
@@ -631,28 +1013,28 @@ impl IrisApp {
                 "conversation.created" => {
                     let title = event.payload["conversation"]["title"]
                         .as_str()
-                        .unwrap_or("tanpa judul");
+                        .unwrap_or("untitled");
                     let source = event.payload["conversation"]["source"]
                         .as_str()
                         .unwrap_or("mcp");
-                    notice = Some(format!("Percakapan baru dari {source}: {title}"));
+                    notice = Some(format!("New conversation from {source}: {title}"));
                 }
                 "tool.approval_requested" => {
                     let tool = event.payload["approval"]["tool_name"]
                         .as_str()
                         .unwrap_or("tool");
-                    notice = Some(format!("Persetujuan diperlukan untuk {tool}"));
+                    notice = Some(format!("Approval required for {tool}"));
                 }
                 "message.appended" => {
                     if event.payload["message"]["source"].as_str() == Some("mcp") {
-                        notice = Some("Pesan baru dibagikan melalui MCP".to_string());
+                        notice = Some("New message shared via MCP".to_string());
                     }
                 }
                 "conversation.summary_updated" => {
-                    notice = Some("Ringkasan percakapan diperbarui".to_string());
+                    notice = Some("Conversation summary updated".to_string());
                 }
                 "memory.updated" => {
-                    notice = Some("Shared memory diperbarui".to_string());
+                    notice = Some("Shared memory updated".to_string());
                 }
                 _ => {}
             }
@@ -774,6 +1156,7 @@ impl eframe::App for IrisApp {
                 View::Settings => self.settings_view(ui),
             });
 
+        self.chrome_profile_picker_modal(&ctx);
         self.approval_modal(&ctx);
         ctx.request_repaint_after(Duration::from_millis(120));
     }
@@ -837,10 +1220,10 @@ async fn restart_bridge_services(pipe_name: String, relay_url: String) -> Result
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if !stopped {
-        tracing::warn!("bridge tidak merespons shutdown; menghentikan proses iris-bridge");
+        tracing::warn!("bridge did not respond to shutdown; stopping iris-bridge process");
         if let Some(exe) = bridge_daemon_executable() {
             if let Err(err) = iris_platform::terminate_processes_for_executable(&exe) {
-                tracing::warn!(error = %err, "gagal menghentikan proses iris-bridge lama");
+                tracing::warn!(error = %err, "failed to stop old iris-bridge process");
             }
             for _ in 0..30 {
                 let still_running = iris_platform::process_ids_for_executable(&exe)
@@ -857,7 +1240,7 @@ async fn restart_bridge_services(pipe_name: String, relay_url: String) -> Result
     tokio::time::sleep(Duration::from_millis(250)).await;
     ensure_bridge_daemon(pipe_name).await;
     ensure_relay_worker(relay_url).await;
-    Ok("Iris Bridge berhasil direstart dengan konfigurasi terbaru.".to_string())
+    Ok("Iris Bridge restarted with the latest configuration.".to_string())
 }
 
 /// Start `iris-bridge daemon` next to Iris when no bridge is listening yet.
@@ -868,28 +1251,28 @@ async fn ensure_bridge_daemon(pipe_name: String) {
     }
     let Some(exe) = bridge_daemon_executable() else {
         tracing::warn!(
-            "iris-bridge.exe tidak ditemukan di folder Iris; bridge tidak dijalankan otomatis"
+            "iris-bridge.exe not found in the Iris folder; bridge was not started automatically"
         );
         return;
     };
     match spawn_bridge_hidden(&exe, &["daemon"]) {
         Ok(child) => {
-            tracing::info!(bridge = %exe.display(), "menjalankan Iris Bridge daemon otomatis");
+            tracing::info!(bridge = %exe.display(), "starting Iris Bridge daemon automatically");
             drop(child);
         }
         Err(err) => {
-            tracing::warn!(error = %err, "gagal menjalankan Iris Bridge daemon");
+            tracing::warn!(error = %err, "failed to start Iris Bridge daemon");
             return;
         }
     }
     for _ in 0..30 {
         if iris_platform::pipe_is_available(&pipe_name) {
-            tracing::info!("Iris Bridge daemon siap");
+            tracing::info!("Iris Bridge daemon ready");
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tracing::warn!("Iris Bridge daemon belum merespons setelah 3 detik");
+    tracing::warn!("Iris Bridge daemon did not respond after 3 seconds");
 }
 
 fn relay_worker_token_configured() -> bool {
@@ -915,22 +1298,20 @@ async fn ensure_relay_worker(relay_url: String) {
     }
     let Some(exe) = bridge_daemon_executable() else {
         tracing::warn!(
-            "iris-bridge.exe tidak ditemukan di folder Iris; relay worker tidak dijalankan otomatis"
+            "iris-bridge.exe not found in the Iris folder; relay worker was not started automatically"
         );
         return;
     };
     if !relay_worker_token_configured() {
-        tracing::warn!(
-            "token worker relay belum disimpan; jalankan `iris-bridge relay store-token`"
-        );
+        tracing::warn!("relay worker token is not stored yet; run `iris-bridge relay store-token`");
         return;
     }
     match spawn_bridge_hidden(&exe, &["relay", &relay_url]) {
         Ok(child) => {
-            tracing::info!(relay_url = %relay_url, "menjalankan Iris Relay worker otomatis");
+            tracing::info!(relay_url = %relay_url, "starting Iris Relay worker automatically");
             drop(child);
         }
-        Err(err) => tracing::warn!(error = %err, "gagal menjalankan Iris Relay worker"),
+        Err(err) => tracing::warn!(error = %err, "failed to start Iris Relay worker"),
     }
 }
 
@@ -944,10 +1325,10 @@ fn build_tray_icon(ctx: &egui::Context) -> Option<TrayIcon> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{TrayIconBuilder, TrayIconEvent};
 
-    let show = MenuItem::with_id("show", "Tampilkan Iris", true, None);
-    let new_chat = MenuItem::with_id("new_chat", "Percakapan Baru", true, None);
+    let show = MenuItem::with_id("show", "Show Iris", true, None);
+    let new_chat = MenuItem::with_id("new_chat", "New Chat", true, None);
     let separator = PredefinedMenuItem::separator();
-    let quit = MenuItem::with_id("quit", "Keluar", true, None);
+    let quit = MenuItem::with_id("quit", "Quit", true, None);
     let menu = Menu::new();
     menu.append_items(&[&show, &new_chat, &separator, &quit])
         .ok()?;

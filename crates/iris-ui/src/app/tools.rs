@@ -19,7 +19,7 @@ impl IrisApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Jalankan tool lokal melalui registry dan permission manager yang sama dengan MCP.",
+                                "Run local tools through the same registry and permission manager as MCP.",
                             )
                             .size(theme::BODY_SIZE)
                             .color(theme::MUTED),
@@ -30,7 +30,7 @@ impl IrisApp {
 
                     widgets::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        widgets::section_title(ui, "Uji tool lokal");
+                        widgets::section_title(ui, "Test local tools");
                         ui.add_space(theme::SP_1);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Tool").size(theme::SMALL_SIZE).color(theme::MUTED));
@@ -55,7 +55,7 @@ impl IrisApp {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     RichText::new(format!(
-                                        "Kategori: {}",
+                                        "Category: {}",
                                         info.descriptor.category.policy_key()
                                     ))
                                     .size(theme::SMALL_SIZE)
@@ -63,7 +63,7 @@ impl IrisApp {
                                 );
                                 widgets::chip(
                                     ui,
-                                    format!("Risiko {}", risk_label(info.descriptor.risk.as_str())),
+                                    format!("Risk {}", risk_label(info.descriptor.risk.as_str())),
                                     risk_color(info.descriptor.risk.as_str()),
                                 );
                                 widgets::chip(
@@ -79,14 +79,14 @@ impl IrisApp {
                                 .desired_rows(4)
                                 .desired_width(f32::INFINITY)
                                 .font(egui::TextStyle::Monospace)
-                                .hint_text("Argumen JSON, mis. { \"path\": \"README.md\" }"),
+                                .hint_text("JSON arguments, e.g. { \"path\": \"README.md\" }"),
                         );
                         ui.add_space(theme::SP_2);
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .add_enabled(
                                     self.tool_busy.is_none(),
-                                    widgets::primary_button("Minta Eksekusi"),
+                                    widgets::primary_button("Request Execution"),
                                 )
                                 .clicked()
                             {
@@ -102,15 +102,15 @@ impl IrisApp {
                     });
 
                     ui.add_space(theme::SP_5);
-                    widgets::section_title(ui, "Tools terdaftar");
+                    widgets::section_title(ui, "Registered Tools");
                     ui.add_space(theme::SP_1);
                     if tools.is_empty() {
                         widgets::card(ui, |ui| {
                             ui.set_width(ui.available_width());
                             widgets::empty_state(
                                 ui,
-                                "Belum ada tool terdaftar",
-                                "Registry tool lokal masih kosong.",
+                                "No registered tools yet",
+                                "The local tool registry is still empty.",
                             );
                         });
                     } else {
@@ -160,7 +160,7 @@ impl IrisApp {
                                         widgets::chip(
                                             ui,
                                             format!(
-                                                "Risiko {}",
+                                                "Risk {}",
                                                 risk_label(info.descriptor.risk.as_str())
                                             ),
                                             risk_color(info.descriptor.risk.as_str()),
@@ -172,15 +172,15 @@ impl IrisApp {
                     }
 
                     ui.add_space(theme::SP_5);
-                    widgets::section_title(ui, "Riwayat eksekusi");
+                    widgets::section_title(ui, "Execution History");
                     ui.add_space(theme::SP_1);
                     if executions.is_empty() {
                         widgets::card(ui, |ui| {
                             ui.set_width(ui.available_width());
                             widgets::empty_state(
                                 ui,
-                                "Belum ada eksekusi tool",
-                                "Jalankan tool lewat form di atas untuk melihat riwayat pada percakapan ini.",
+                                "No tool executions yet",
+                                "Run a tool using the form above to see its history in this conversation.",
                             );
                         });
                     } else {
@@ -213,7 +213,7 @@ impl IrisApp {
                                     });
                                     ui.add_space(theme::SP_2);
                                     ui.label(
-                                        RichText::new("Argumen")
+                                        RichText::new("Arguments")
                                             .size(theme::SMALL_SIZE)
                                             .strong()
                                             .color(theme::MUTED),
@@ -232,7 +232,7 @@ impl IrisApp {
                                     );
                                     ui.add_space(theme::SP_2);
                                     ui.label(
-                                        RichText::new("Hasil")
+                                        RichText::new("Result")
                                             .size(theme::SMALL_SIZE)
                                             .strong()
                                             .color(theme::MUTED),
@@ -252,7 +252,7 @@ impl IrisApp {
                                         );
                                     } else {
                                         ui.label(
-                                            RichText::new("Belum ada hasil.")
+                                            RichText::new("No result yet.")
                                                 .size(theme::SMALL_SIZE)
                                                 .color(theme::MUTED),
                                         );
@@ -293,29 +293,29 @@ fn risk_color(risk: &str) -> Color32 {
 
 fn risk_label(risk: &str) -> &'static str {
     match risk {
-        "high" => "tinggi",
-        "medium" => "sedang",
-        "low" => "rendah",
-        _ => "tidak diketahui",
+        "high" => "high",
+        "medium" => "medium",
+        "low" => "low",
+        _ => "unknown",
     }
 }
 
 fn decision_label(decision: &str) -> String {
     match decision {
-        "allowed" => "Diizinkan".to_string(),
-        "needs_approval" => "Butuh persetujuan".to_string(),
-        "denied" => "Ditolak".to_string(),
+        "allowed" => "Allowed".to_string(),
+        "needs_approval" => "Needs approval".to_string(),
+        "denied" => "Denied".to_string(),
         other => other.to_string(),
     }
 }
 
 fn execution_status_label(status: &str) -> String {
     match status {
-        "pending_approval" => "Menunggu persetujuan".to_string(),
-        "running" => "Berjalan".to_string(),
-        "success" => "Berhasil".to_string(),
+        "pending_approval" => "Waiting for approval".to_string(),
+        "running" => "Running".to_string(),
+        "success" => "Success".to_string(),
         "error" => "Error".to_string(),
-        "denied" => "Ditolak".to_string(),
+        "denied" => "Denied".to_string(),
         other => other.to_string(),
     }
 }

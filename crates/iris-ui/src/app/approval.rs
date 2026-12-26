@@ -44,12 +44,12 @@ impl IrisApp {
                     ui.add_space(theme::SP_2);
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Persetujuan Diperlukan")
+                            RichText::new("Approval Required")
                                 .font(theme::heading_font())
                                 .color(theme::TEXT),
                         );
                         ui.label(
-                            RichText::new("Tool berikut ingin dijalankan:")
+                            RichText::new("The following tool wants to run:")
                                 .size(theme::SMALL_SIZE)
                                 .color(theme::MUTED),
                         );
@@ -66,18 +66,14 @@ impl IrisApp {
                 );
                 ui.add_space(theme::SP_2);
                 ui.horizontal_wrapped(|ui| {
-                    widgets::chip(
-                        ui,
-                        format!("Risiko {}", risk_label(&risk)),
-                        risk_color(&risk),
-                    );
-                    widgets::chip(ui, format!("Kategori: {}", approval.scope), theme::ACCENT);
+                    widgets::chip(ui, format!("Risk {}", risk_label(&risk)), risk_color(&risk));
+                    widgets::chip(ui, format!("Category: {}", approval.scope), theme::ACCENT);
                 });
                 ui.add_space(theme::SP_1);
                 ui.add(
                     Label::new(
                         RichText::new(format!(
-                            "Percakapan: {}",
+                            "Conversation: {}",
                             approval
                                 .conversation_id
                                 .clone()
@@ -122,7 +118,7 @@ impl IrisApp {
                 ui.add_space(theme::SP_2);
                 ui.add(
                     Label::new(
-                        RichText::new("Periksa command dan target file sebelum menyetujui.")
+                        RichText::new("Review the command and target files before approving.")
                             .size(theme::SMALL_SIZE)
                             .color(theme::MUTED),
                     )
@@ -133,14 +129,14 @@ impl IrisApp {
                 let busy = self.tool_busy.is_some();
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(!busy, widgets::danger_button("Tolak"))
+                        .add_enabled(!busy, widgets::danger_button("Reject"))
                         .clicked()
                     {
                         decision = Some(false);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add_enabled(!busy, widgets::primary_button("Setujui & Jalankan"))
+                            .add_enabled(!busy, widgets::primary_button("Approve & Run"))
                             .clicked()
                         {
                             decision = Some(true);
@@ -148,7 +144,7 @@ impl IrisApp {
                         if busy {
                             ui.spinner();
                             ui.label(
-                                RichText::new("Memproses...")
+                                RichText::new("Processing...")
                                     .size(theme::SMALL_SIZE)
                                     .color(theme::MUTED),
                             );
@@ -158,7 +154,7 @@ impl IrisApp {
                 if pending_count > 1 {
                     ui.add_space(theme::SP_2);
                     ui.label(
-                        RichText::new(format!("+{} permintaan lain menunggu", pending_count - 1))
+                        RichText::new(format!("+{} more requests waiting", pending_count - 1))
                             .size(theme::SMALL_SIZE)
                             .color(theme::MUTED),
                     );
@@ -189,10 +185,10 @@ fn warning_badge(ui: &mut Ui) {
 
 fn risk_label(risk: &str) -> &'static str {
     match risk {
-        "high" => "tinggi",
-        "medium" => "sedang",
-        "low" => "rendah",
-        _ => "tidak diketahui",
+        "high" => "high",
+        "medium" => "medium",
+        "low" => "low",
+        _ => "unknown",
     }
 }
 

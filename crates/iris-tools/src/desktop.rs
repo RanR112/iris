@@ -186,7 +186,7 @@ fn find_window(
         .map(normalize_exe_arg);
     if title_filter.is_none() && exe_filter.is_none() {
         return Err(ToolError::InvalidArguments(
-            "minimal satu kriteria diperlukan: title_contains atau exe".to_string(),
+            "at least one criterion is required: title_contains or exe".to_string(),
         ));
     }
     let windows = scan_windows(auto, cfg)?;
@@ -204,7 +204,7 @@ fn find_window(
         })
         .ok_or_else(|| {
             ToolError::InvalidArguments(
-                "tidak ada jendela yang cocok dan diizinkan oleh desktop.allowed_apps; panggil desktop.list_windows dulu"
+                "no matching window allowed by desktop.allowed_apps; call desktop.list_windows first"
                     .to_string(),
             )
         })
@@ -280,7 +280,7 @@ fn collect_controls(
         controls.push(ControlEntry {
             element,
             name: if password {
-                "[terlindungi]".to_string()
+                "[protected]".to_string()
             } else {
                 crate::truncate_chars(name_raw.trim(), 160)
             },
@@ -533,14 +533,14 @@ impl Tool for InvokeControlTool {
             .filter(|s| !s.is_empty());
         if name_filter.is_none() && id_filter.is_none() && type_filter.is_none() {
             return Err(ToolError::InvalidArguments(
-                "minimal satu kriteria kontrol diperlukan: name, automation_id, atau control_type"
+                "at least one control criterion is required: name, automation_id, or control_type"
                     .to_string(),
             ));
         }
         let action = action.unwrap_or_else(|| "invoke".to_string());
         if !matches!(action.as_str(), "invoke" | "click" | "focus") {
             return Err(ToolError::InvalidArguments(format!(
-                "action tidak dikenal: {action}; gunakan invoke, click, atau focus"
+                "unknown action: {action}; use invoke, click, or focus"
             )));
         }
         let auto = new_automation()?;
@@ -587,7 +587,7 @@ impl Tool for InvokeControlTool {
         }
         let Some((_, control)) = best else {
             return Err(ToolError::InvalidArguments(
-                "kontrol tidak ditemukan di jendela target".to_string(),
+                "control not found in the target window".to_string(),
             ));
         };
         let used_action = match action.as_str() {
@@ -658,12 +658,12 @@ impl Tool for TypeTextTool {
         } = parse_args(args)?;
         if text.is_empty() {
             return Err(ToolError::InvalidArguments(
-                "text tidak boleh kosong".to_string(),
+                "text must not be empty".to_string(),
             ));
         }
         if text.chars().count() > 8_000 {
             return Err(ToolError::InvalidArguments(
-                "text terlalu panjang (maks 8000 karakter)".to_string(),
+                "text is too long (max 8000 characters)".to_string(),
             ));
         }
         let auto = new_automation()?;
@@ -751,7 +751,7 @@ impl Tool for ScreenshotTool {
                 .any(|rule| rule.trim() == "*");
             if !wildcard {
                 return Err(ToolError::Access(
-                    "screenshot seluruh desktop hanya diizinkan bila desktop.allowed_apps berisi '*'; tentukan title_contains atau exe"
+                    "full desktop screenshot is only allowed when desktop.allowed_apps contains '*'; specify title_contains or exe"
                         .to_string(),
                 ));
             }

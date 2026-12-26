@@ -48,7 +48,7 @@ fn show_error_dialog(message: &str) {
 
 fn run() -> Result<()> {
     init_tracing();
-    let core = IrisCore::init().context("menginisialisasi Iris Core")?;
+    let core = IrisCore::init().context("initializing Iris Core")?;
     let data_dir = core.data_dir().display().to_string();
     tracing::info!(data_dir = %data_dir, "starting Iris");
 
@@ -74,7 +74,7 @@ fn run() -> Result<()> {
 fn main() {
     if let Err(error) = run() {
         tracing::error!("{error:#}");
-        show_error_dialog(&format!("Iris gagal dimulai:\n\n{error:#}"));
+        show_error_dialog(&format!("Iris failed to start:\n\n{error:#}"));
         std::process::exit(1);
     }
 }

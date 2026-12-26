@@ -70,6 +70,95 @@ impl Database {
         Ok((message.clone(), true))
     }
 
+    /// Insert a message and enqueue `message.appended` only while the target is
+    /// the conversation currently shared to MCP. The shared flag is read inside
+    /// the same IMMEDIATE transaction as the insert, so unsharing races cannot
+    /// admit a new message after the user turned sharing off.
+    pub fn append_message_if_shared_with_event(
+        &self,
+        message: &Message,
+    ) -> Result<(Message, bool)> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        let active: Option<String> = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'active_conversation_id'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if active.as_deref() != Some(message.conversation_id.as_str()) {
+            return Err(crate::DbError::InvalidState(
+                "conversation is not currently shared to MCP; nothing was saved".to_string(),
+            ));
+        }
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM conversations WHERE id = ?1",
+                params![message.conversation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(crate::DbError::InvalidState(
+                "shared conversation no longer exists; nothing was saved".to_string(),
+            ));
+        }
+
+        if let Some(key) = &message.idempotency_key
+            && let Some(existing) = tx
+                .query_row(
+                    "SELECT * FROM messages WHERE idempotency_key = ?1",
+                    params![key],
+                    row_to_message,
+                )
+                .optional()?
+        {
+            if existing.conversation_id != message.conversation_id {
+                return Err(crate::DbError::InvalidState(
+                    "idempotency key already belongs to another conversation".to_string(),
+                ));
+            }
+            tx.commit()?;
+            return Ok((existing, false));
+        }
+
+        tx.execute(
+            "INSERT INTO messages (id, conversation_id, role, provider, account_id, source, content, idempotency_key, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                message.id,
+                message.conversation_id,
+                message.role.as_str(),
+                message.provider,
+                message.account_id,
+                message.source,
+                message.content,
+                message.idempotency_key,
+                message.created_at
+            ],
+        )?;
+        tx.execute(
+            "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+            params![message.created_at, message.conversation_id],
+        )?;
+        let payload = serde_json::json!({ "message": message });
+        tx.execute(
+            "INSERT INTO bridge_events (id, event_type, conversation_id, payload, status, idempotency_key, attempts, created_at)
+             VALUES (?1, 'message.appended', ?2, ?3, 'pending', ?4, 0, ?5)",
+            params![
+                iris_common::new_id("evt"),
+                message.conversation_id,
+                serde_json::to_string(&payload)?,
+                format!("message.appended:{}", message.id),
+                now_ms()
+            ],
+        )?;
+        tx.commit()?;
+        Ok((message.clone(), true))
+    }
+
     pub fn find_message_by_idempotency_key(&self, key: &str) -> Result<Option<Message>> {
         let conn = self.lock();
         let message = conn

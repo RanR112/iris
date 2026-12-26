@@ -1,7 +1,8 @@
 import { createMcpHandler } from "mcp-handler";
 import { isAuthorized, unauthorizedResponse } from "./auth.js";
 import type { RelayRuntime } from "./config.js";
-import { callLocalTool } from "./relay.js";
+import { callLocalTool, errorResult } from "./relay.js";
+import { verifyIrisIdentity } from "./identity.js";
 import { relayTtls } from "./store.js";
 import { SERVER_INSTRUCTIONS, irisTools } from "./tools.js";
 
@@ -32,13 +33,24 @@ export async function handleMcpRequest(
             description: tool.description,
             inputSchema: tool.inputSchema,
           },
-          async (args) =>
-            callLocalTool(
+          async (args) => {
+            const verified = verifyIrisIdentity(
+              isRecord(args) ? (args as Record<string, unknown>) : {},
+              runtime.config.gatewayIdentitySecret,
+            );
+            if (!verified.ok) {
+              return errorResult(verified.error);
+            }
+            return callLocalTool(
               runtime.store,
               tool.name,
-              args as Record<string, unknown>,
-              { waitMs: runtime.config.waitMs },
-            ),
+              verified.args,
+              {
+                waitMs: runtime.config.waitMs,
+                claudeAccount: verified.claudeAccount,
+              },
+            );
+          },
         );
       }
     },

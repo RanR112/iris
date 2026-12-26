@@ -1,4 +1,4 @@
-use iris_common::{Conversation, now_ms};
+use iris_common::{ChatViewMode, Conversation, now_ms};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Database, DbError, Result, conversions::row_to_conversation};
@@ -19,6 +19,7 @@ impl Database {
             source: source.to_string(),
             status: "active".to_string(),
             summary: None,
+            view_mode: ChatViewMode::Combined,
             created_at: now,
             updated_at: now,
         };
@@ -80,6 +81,7 @@ impl Database {
             source: source.to_string(),
             status: "active".to_string(),
             summary: None,
+            view_mode: ChatViewMode::Combined,
             created_at: now,
             updated_at: now,
         };
@@ -178,6 +180,21 @@ impl Database {
         let changed = conn.execute(
             "UPDATE conversations SET title = ?1, updated_at = ?2 WHERE id = ?3",
             params![title.trim(), now_ms(), id],
+        )?;
+        if changed == 0 {
+            return Err(DbError::NotFound(format!("conversation {id}")));
+        }
+        drop(conn);
+        self.require_conversation(id)
+    }
+
+    /// Persist the presentation mode for a conversation without changing its
+    /// `updated_at` ordering in the sidebar.
+    pub fn set_conversation_view_mode(&self, id: &str, mode: ChatViewMode) -> Result<Conversation> {
+        let conn = self.lock();
+        let changed = conn.execute(
+            "UPDATE conversations SET view_mode = ?1 WHERE id = ?2",
+            params![mode.as_str(), id],
         )?;
         if changed == 0 {
             return Err(DbError::NotFound(format!("conversation {id}")));

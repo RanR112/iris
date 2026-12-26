@@ -4,6 +4,7 @@ import { createFetchRouter } from "../lib/api.js";
 import { extractBearerToken, isAuthorized, tokensMatch } from "../lib/auth.js";
 import type { RelayRuntime } from "../lib/config.js";
 import { createRelayStore, loadRelayConfig, loadRelayKeyPrefix } from "../lib/config.js";
+import { identitySignature, IRIS_IDENTITY_FIELD } from "../lib/identity.js";
 import { callLocalTool } from "../lib/relay.js";
 import { MemoryRelayStore, relayTtls, type RelayJob } from "../lib/store.js";
 import { irisToolNames } from "../lib/tools.js";
@@ -260,7 +261,7 @@ describe("memory relay store", () => {
     const started = Date.now();
     const timedOut = await callLocalTool(store, "get_messages", {}, { waitMs: 250 });
     assert.equal(timedOut.isError, true);
-    assert.match(String(structuredOf(timedOut).error), /batas waktu/);
+    assert.match(String(structuredOf(timedOut).error), /timeout/);
     assert.ok(Date.now() - started >= 200);
   });
 
@@ -458,6 +459,55 @@ describe("HTTP API", () => {
       result: { stale: true },
     });
     assert.equal(late.status, 200);
+  });
+
+  test("gateway-signed Claude identity is verified, stripped from args, and queued outside arguments", async () => {
+    const identitySecret = "gateway-identity-secret-0123456789abcdef";
+    const runtime = makeRuntime(5000);
+    runtime.config.gatewayIdentitySecret = identitySecret;
+    const router = createFetchRouter(runtime);
+    assert.deepEqual(await (await workerPoll(router)).json(), { job: null });
+    const client = new McpHttpClient("http://localhost/api/mcp", MCP_TOKEN, routerFetch(router));
+    await client.initialize();
+
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const accountId = "claude-2";
+    const callPromise = client.callToolStructured("get_messages", {
+      conversation_id: "conv-123",
+      [IRIS_IDENTITY_FIELD]: {
+        account_id: accountId,
+        issued_at: issuedAt,
+        signature: identitySignature(identitySecret, accountId, issuedAt).toString("hex"),
+      },
+    });
+    const job = await waitForJob(router);
+    assert.equal(job.claudeAccount, "claude-2");
+    assert.deepEqual(job.arguments, { conversation_id: "conv-123" });
+    assert.equal(IRIS_IDENTITY_FIELD in job.arguments, false);
+    await postWorkerResult(router, {
+      id: job.id,
+      ok: true,
+      result: { conversation_id: "conv-123", messages: [] },
+      completedAt: Date.now(),
+    });
+    assert.deepEqual(await callPromise, { conversation_id: "conv-123", messages: [] });
+
+    // A forged envelope is rejected at the relay edge and never queued.
+    const forged = await client.callTool("append_message", {
+      conversation_id: "conv-123",
+      role: "user",
+      content: "spoof",
+      idempotency_key: "key-1",
+      [IRIS_IDENTITY_FIELD]: {
+        account_id: "claude-1",
+        issued_at: issuedAt,
+        signature: "0".repeat(64),
+      },
+    });
+    assert.equal(forged.isError, true);
+    assert.match(JSON.stringify(forged), /invalid gateway identity signature/);
+    assert.equal(runtime.store.kind, "memory");
+    assert.deepEqual(await (await workerPoll(router)).json(), { job: null });
   });
 
   test("MCP endpoint supports stateless 2026-07-28 discovery and tool calls", async () => {

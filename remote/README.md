@@ -30,6 +30,7 @@ Token MCP dan worker **wajib berbeda**; token MCP tidak bisa memakai endpoint wo
 |---|---|---|
 | `IRIS_RELAY_MCP_TOKEN` | ya | Bearer token untuk klien MCP, minimal 16 karakter. |
 | `IRIS_RELAY_WORKER_TOKEN` | ya | Bearer token untuk `iris-bridge relay`, minimal 16 karakter, harus berbeda dari token MCP. |
+| `IRIS_GATEWAY_IDENTITY_SECRET` | tidak | Secret HMAC-SHA256 minimal 32 karakter untuk memverifikasi envelope identitas Claude 1-4 dari Multi-MCP Gateway; samakan dengan `MMG_IRIS_IDENTITY_SECRET` di gateway. Tanpa ini panggilan tanpa envelope tetap berjalan normal. |
 | `IRIS_KV_REST_API_URL` / `IRIS_KV_REST_API_TOKEN` | ya untuk Upstash | Nama yang dihasilkan integrasi Vercel Marketplace saat memakai prefix proyek `IRIS_`; didukung otomatis. |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` atau `KV_REST_API_URL` / `KV_REST_API_TOKEN` | ya untuk Upstash | Alternatif nama standar Upstash/Vercel. |
 | `IRIS_RELAY_KEY_PREFIX` | tidak | Prefix semua key Redis. Default `iris:relay:v1`. Wajib unik jika database dipakai bersama project lain. |

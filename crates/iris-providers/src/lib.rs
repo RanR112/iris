@@ -80,19 +80,19 @@ pub struct ProviderResponse {
 /// Normalized provider error categories shared by UI, MCP, and tests.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
-    #[error("provider belum tersedia: {0}")]
+    #[error("provider not available: {0}")]
     Unavailable(String),
-    #[error("konfigurasi provider tidak lengkap: {0}")]
+    #[error("provider configuration incomplete: {0}")]
     Config(String),
-    #[error("autentikasi provider ditolak: {0}")]
+    #[error("provider authentication rejected: {0}")]
     Auth(String),
-    #[error("provider membatasi laju/kuota: {0}")]
+    #[error("provider rate/quota limited: {0}")]
     RateLimited(String),
-    #[error("kuota provider tidak mencukupi: {0}")]
+    #[error("provider quota exceeded: {0}")]
     QuotaExceeded(String),
-    #[error("model atau endpoint provider tidak ditemukan: {0}")]
+    #[error("provider model or endpoint not found: {0}")]
     NotFound(String),
-    #[error("jaringan error: {0}")]
+    #[error("network error: {0}")]
     Network(String),
     #[error("provider request timed out")]
     Timeout,
@@ -100,7 +100,7 @@ pub enum ProviderError {
     Command(String),
     #[error("provider HTTP {status}: {message}")]
     Http { status: u16, message: String },
-    #[error("respons provider tidak valid: {0}")]
+    #[error("invalid provider response: {0}")]
     InvalidResponse(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -582,7 +582,7 @@ fn build_cli_prompt(request: &ProviderRequest, intro: &str) -> String {
     for msg in &request.messages {
         prompt.push_str(&format!("[{}] {}\n", msg.role, msg.content));
     }
-    prompt.push_str("\nLanjutkan percakapan di atas sebagai assistant.");
+    prompt.push_str("\nContinue the conversation above as the assistant.");
     prompt
 }
 
@@ -602,7 +602,7 @@ impl ProviderAdapter for EchoProvider {
             status: "ready".to_string(),
             capabilities: vec!["chat".to_string()],
             description:
-                "Provider lokal untuk menguji alur chat dan context handoff tanpa akun eksternal."
+                "Local provider for testing the chat and context handoff flow without an external account."
                     .to_string(),
         }
     }
@@ -614,9 +614,9 @@ impl ProviderAdapter for EchoProvider {
             .rev()
             .find(|m| m.role == "user")
             .map(|m| m.content.as_str())
-            .unwrap_or("(tidak ada pesan pengguna)");
+            .unwrap_or("(no user message)");
         let content = format!(
-            "[Iris Echo] Saya menerima {} pesan dalam konteks ini. Pesan terakhir Anda: \"{}\"",
+            "[Iris Echo] I received {} messages in this context. Your last message: \"{}\"",
             request.messages.len(),
             last_user
         );
@@ -664,7 +664,7 @@ impl ProviderAdapter for OpenCodeProvider {
             },
             capabilities: vec!["chat".to_string(), "agent-runtime".to_string()],
             description:
-                "Runtime coding agent eksternal; dipanggil lewat CLI non-interaktif `opencode run`."
+                "External coding agent runtime; invoked via the non-interactive CLI `opencode run`."
                     .to_string(),
         }
     }
@@ -672,11 +672,11 @@ impl ProviderAdapter for OpenCodeProvider {
     async fn send(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError> {
         let program = self.resolved().cloned().ok_or_else(|| {
             ProviderError::Unavailable(format!(
-                "perintah '{}' tidak ditemukan atau bukan executable Windows yang valid. Pasang OpenCode atau atur providers.opencode_command.",
+                "command '{}' not found or not a valid Windows executable. Install OpenCode or set providers.opencode_command.",
                 self.command
             ))
         })?;
-        let prompt = build_cli_prompt(&request, "Riwayat percakapan (dari Iris):");
+        let prompt = build_cli_prompt(&request, "Conversation history (from Iris):");
         // Prompt dikirim lewat stdin (bukan argumen command line) agar aman untuk
         // prompt multi-baris, karakter shell, dan batas panjang command line Windows.
         let mut cmd = cli_command(&program, &["run"]);
@@ -689,7 +689,7 @@ impl ProviderAdapter for OpenCodeProvider {
         }
         let mut child = cmd.spawn().map_err(ProviderError::Io)?;
         let mut stdin = child.stdin.take().ok_or_else(|| {
-            ProviderError::Command("gagal membuka stdin untuk opencode run".to_string())
+            ProviderError::Command("failed to open stdin for opencode run".to_string())
         })?;
         let output = tokio::time::timeout(CLI_TIMEOUT, async move {
             stdin.write_all(prompt.as_bytes()).await?;
@@ -703,7 +703,7 @@ impl ProviderAdapter for OpenCodeProvider {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(ProviderError::Command(format!(
-                "opencode run gagal ({}): {}",
+                "opencode run failed ({}): {}",
                 output.status,
                 truncate(stderr.trim(), 800)
             )));
@@ -711,7 +711,7 @@ impl ProviderAdapter for OpenCodeProvider {
         let content = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if content.is_empty() {
             return Err(ProviderError::Command(
-                "opencode run selesai tanpa output".to_string(),
+                "opencode run finished without output".to_string(),
             ));
         }
         Ok(ProviderResponse {
@@ -804,7 +804,7 @@ fn parse_codex_jsonl(stdout: &str) -> std::result::Result<CodexParsed, String> {
     if !parsed.saw_json_event {
         let plain = stdout.trim();
         if plain.is_empty() {
-            return Err("codex exec selesai tanpa output".to_string());
+            return Err("codex exec finished without output".to_string());
         }
         parsed.content = plain.to_string();
         return Ok(parsed);
@@ -816,7 +816,7 @@ fn parse_codex_jsonl(stdout: &str) -> std::result::Result<CodexParsed, String> {
         if parsed.usage.is_some() {
             return Ok(parsed);
         }
-        return Err("codex exec selesai tanpa agent_message".to_string());
+        return Err("codex exec finished without an agent_message".to_string());
     }
     Ok(parsed)
 }
@@ -839,7 +839,7 @@ impl ProviderAdapter for CodexProvider {
                 "agent-runtime".to_string(),
                 "usage".to_string(),
             ],
-            description: "OpenAI Codex CLI mode non-interaktif (`codex exec --json`, sandbox read-only). Memakai autentikasi CLI yang tersimpan atau CODEX_API_KEY."
+            description: "OpenAI Codex CLI non-interactive mode (`codex exec --json`, read-only sandbox). Uses stored CLI authentication or CODEX_API_KEY."
                 .to_string(),
         }
     }
@@ -847,11 +847,11 @@ impl ProviderAdapter for CodexProvider {
     async fn send(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError> {
         let program = self.resolved().cloned().ok_or_else(|| {
             ProviderError::Unavailable(format!(
-                "perintah '{}' tidak ditemukan atau bukan executable Windows yang valid. Pasang Codex CLI atau atur providers.codex_command.",
+                "command '{}' not found or not a valid Windows executable. Install Codex CLI or set providers.codex_command.",
                 self.command
             ))
         })?;
-        let prompt = build_cli_prompt(&request, "Riwayat percakapan (dari Iris):");
+        let prompt = build_cli_prompt(&request, "Conversation history (from Iris):");
         let mut cmd = cli_command(
             &program,
             &[
@@ -873,7 +873,7 @@ impl ProviderAdapter for CodexProvider {
         }
         let mut child = cmd.spawn().map_err(ProviderError::Io)?;
         let mut stdin = child.stdin.take().ok_or_else(|| {
-            ProviderError::Command("gagal membuka stdin untuk codex exec".to_string())
+            ProviderError::Command("failed to open stdin for codex exec".to_string())
         })?;
         let output = tokio::time::timeout(CLI_TIMEOUT, async move {
             stdin.write_all(prompt.as_bytes()).await?;
@@ -892,7 +892,7 @@ impl ProviderAdapter for CodexProvider {
                 .and_then(|p| p.error)
                 .unwrap_or_else(|| truncate(stderr.trim(), 800));
             return Err(ProviderError::Command(format!(
-                "codex exec gagal ({}): {}",
+                "codex exec failed ({}): {}",
                 output.status, detail
             )));
         }
@@ -957,7 +957,7 @@ impl ProviderAdapter for OpenAiCompatibleProvider {
             },
             capabilities: vec!["chat".to_string(), "usage".to_string()],
             description: format!(
-                "Endpoint resmi `/chat/completions`. API key dari env {} atau Windows Credential Manager (sumber saat ini: {}).",
+                "Official `/chat/completions` endpoint. API key from env {} or Windows Credential Manager (current source: {}).",
                 self.api_key_env, resolved.source
             ),
         }
@@ -967,7 +967,7 @@ impl ProviderAdapter for OpenAiCompatibleProvider {
         let resolved = self.resolve_key();
         let api_key = resolved.key.ok_or_else(|| {
             ProviderError::Config(format!(
-                "API key belum tersedia: atur env {} atau simpan di Pengaturan > Kredensial Provider",
+                "API key not available yet: set env {} or save it in Settings > Provider Credentials",
                 self.api_key_env
             ))
         })?;
@@ -1000,7 +1000,7 @@ impl ProviderAdapter for OpenAiCompatibleProvider {
         }
         let value: Value = serde_json::from_str(&text).map_err(|e| {
             ProviderError::InvalidResponse(format!(
-                "JSON respons tidak valid: {e}: {}",
+                "invalid response JSON: {e}: {}",
                 truncate(&text, 500)
             ))
         })?;
@@ -1010,7 +1010,7 @@ impl ProviderAdapter for OpenAiCompatibleProvider {
             .to_string();
         if content.is_empty() {
             return Err(ProviderError::InvalidResponse(format!(
-                "respons tidak memiliki choices[0].message.content: {}",
+                "response has no choices[0].message.content: {}",
                 truncate(&value.to_string(), 500)
             )));
         }
@@ -1105,9 +1105,9 @@ fn parse_gemini_response(value: &Value, model: &str) -> Result<ProviderResponse,
                     .pointer("/candidates/0/finishReason")
                     .and_then(Value::as_str)
             })
-            .unwrap_or("(tidak ada detail)");
+            .unwrap_or("(no detail)");
         return Err(ProviderError::InvalidResponse(format!(
-            "Gemini tidak mengembalikan teks (alasan: {block})"
+            "Gemini returned no text (reason: {block})"
         )));
     }
     let usage = value.get("usageMetadata").map(|u| {
@@ -1147,7 +1147,7 @@ impl ProviderAdapter for GeminiProvider {
             },
             capabilities: vec!["chat".to_string(), "usage".to_string()],
             description: format!(
-                "Google AI for Developers `generateContent` resmi. API key dari env {} atau Windows Credential Manager (sumber saat ini: {}).",
+                "Official Google AI for Developers `generateContent`. API key from env {} or Windows Credential Manager (current source: {}).",
                 self.api_key_env, resolved.source
             ),
         }
@@ -1157,7 +1157,7 @@ impl ProviderAdapter for GeminiProvider {
         let resolved = self.resolve_key();
         let api_key = resolved.key.ok_or_else(|| {
             ProviderError::Config(format!(
-                "API key Gemini belum tersedia: atur env {} atau simpan di Pengaturan > Kredensial Provider",
+                "Gemini API key not available yet: set env {} or save it in Settings > Provider Credentials",
                 self.api_key_env
             ))
         })?;
@@ -1170,7 +1170,7 @@ impl ProviderAdapter for GeminiProvider {
             .to_string();
         if model.is_empty() {
             return Err(ProviderError::Config(
-                "model Gemini tidak boleh kosong".to_string(),
+                "Gemini model must not be empty".to_string(),
             ));
         }
         let url = format!("{}/models/{}:generateContent", self.base_url, model);
@@ -1193,7 +1193,7 @@ impl ProviderAdapter for GeminiProvider {
         }
         let value: Value = serde_json::from_str(&text).map_err(|e| {
             ProviderError::InvalidResponse(format!(
-                "JSON respons tidak valid: {e}: {}",
+                "invalid response JSON: {e}: {}",
                 truncate(&text, 500)
             ))
         })?;

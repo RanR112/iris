@@ -29,6 +29,11 @@ struct RelayJob {
     tool: String,
     #[serde(default = "empty_object")]
     arguments: Value,
+    /// Server-verified Claude-in-Chrome account identity attached by the
+    /// gateway envelope and validated by the relay edge. Never taken from
+    /// Claude-supplied tool arguments.
+    #[serde(default)]
+    claude_account: Option<String>,
     #[allow(dead_code)]
     created_at: i64,
     #[allow(dead_code)]
@@ -102,7 +107,7 @@ fn env_ms(name: &str, default_ms: u64, min_ms: u64, max_ms: u64) -> u64 {
         Ok(raw) => match raw.trim().parse::<u64>() {
             Ok(value) => value.clamp(min_ms, max_ms),
             Err(_) => {
-                tracing::warn!(env = name, "nilai env bukan angka; memakai default");
+                tracing::warn!(env = name, "env value is not a number; using default");
                 default_ms
             }
         },
@@ -113,20 +118,22 @@ fn env_ms(name: &str, default_ms: u64, min_ms: u64, max_ms: u64) -> u64 {
 fn normalize_relay_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        bail!("IRIS_RELAY_URL belum diset. Contoh: iris-bridge relay https://iris-anda.vercel.app");
+        bail!(
+            "IRIS_RELAY_URL is not set. Example: iris-bridge relay https://your-project.vercel.app"
+        );
     }
-    let parsed = reqwest::Url::parse(trimmed)
-        .with_context(|| format!("URL relay tidak valid: {trimmed}"))?;
+    let parsed =
+        reqwest::Url::parse(trimmed).with_context(|| format!("invalid relay URL: {trimmed}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        bail!("URL relay harus memakai http:// atau https://");
+        bail!("relay URL must use http:// or https://");
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         bail!(
-            "URL relay tidak boleh berisi username/password; token dikirim lewat header Authorization"
+            "relay URL must not contain a username/password; the token is sent via the Authorization header"
         );
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        bail!("URL relay tidak boleh berisi query atau fragment");
+        bail!("relay URL must not contain a query or fragment");
     }
     Ok(trimmed.to_string())
 }
@@ -136,7 +143,7 @@ fn resolve_worker_token() -> Result<String> {
         let token = raw.trim();
         if !token.is_empty() {
             if token.len() < MIN_TOKEN_LEN {
-                bail!("IRIS_RELAY_WORKER_TOKEN terlalu pendek (minimal {MIN_TOKEN_LEN} karakter)");
+                bail!("IRIS_RELAY_WORKER_TOKEN is too short (minimum {MIN_TOKEN_LEN} characters)");
             }
             return Ok(token.to_string());
         }
@@ -148,13 +155,13 @@ fn resolve_worker_token() -> Result<String> {
             let token = raw.trim();
             if token.len() < MIN_TOKEN_LEN {
                 bail!(
-                    "token worker di Windows Credential Manager terlalu pendek (minimal {MIN_TOKEN_LEN} karakter)"
+                    "worker token in Windows Credential Manager is too short (minimum {MIN_TOKEN_LEN} characters)"
                 );
             }
             Ok(token.to_string())
         }
         _ => bail!(
-            "Token worker relay tidak ditemukan. Set IRIS_RELAY_WORKER_TOKEN atau jalankan `iris-bridge relay store-token`."
+            "Relay worker token not found. Set IRIS_RELAY_WORKER_TOKEN or run `iris-bridge relay store-token`."
         ),
     }
 }
@@ -164,26 +171,26 @@ fn resolve_worker_token() -> Result<String> {
 /// arguments or shell history.
 pub fn store_worker_token_from_stdin() -> Result<()> {
     eprintln!(
-        "Masukkan token worker relay di stdin (satu baris, lalu Enter). \
-         Di terminal interaktif teks akan terlihat; gunakan pipe bila perlu:\n\
+        "Enter the relay worker token on stdin (one line, then Enter). \
+         In an interactive terminal the text will be visible; use a pipe if needed:\n\
          \x20 Get-Content .\\token.txt | iris-bridge relay store-token"
     );
     let mut line = String::new();
     io::stdin()
         .lock()
         .read_line(&mut line)
-        .context("membaca token worker dari stdin")?;
+        .context("reading worker token from stdin")?;
     let token = line.trim();
     if token.is_empty() {
-        bail!("token worker kosong");
+        bail!("worker token is empty");
     }
     if token.len() < MIN_TOKEN_LEN {
-        bail!("token worker terlalu pendek (minimal {MIN_TOKEN_LEN} karakter)");
+        bail!("worker token is too short (minimum {MIN_TOKEN_LEN} characters)");
     }
     let store = WindowsCredentialStore::default();
     store.set(&relay_worker_token_entry(), token)?;
     eprintln!(
-        "Token worker relay tersimpan di Windows Credential Manager (service Iris, username relay:worker_token)."
+        "Relay worker token saved to Windows Credential Manager (service Iris, username relay:worker_token)."
     );
     Ok(())
 }
@@ -192,7 +199,7 @@ pub fn store_worker_token_from_stdin() -> Result<()> {
 pub fn clear_worker_token() -> Result<()> {
     let store = WindowsCredentialStore::default();
     store.delete(&relay_worker_token_entry())?;
-    eprintln!("Token worker relay dihapus dari Windows Credential Manager.");
+    eprintln!("Relay worker token removed from Windows Credential Manager.");
     Ok(())
 }
 
@@ -210,7 +217,7 @@ async fn poll_job(
         }))
         .send()
         .await
-        .map_err(|e| RelayRequestError::Transient(format!("poll request gagal: {e}")))?;
+        .map_err(|e| RelayRequestError::Transient(format!("poll request failed: {e}")))?;
 
     let status = response.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -228,16 +235,25 @@ async fn poll_job(
     let body: Value = response
         .json()
         .await
-        .map_err(|e| RelayRequestError::Transient(format!("respons poll tidak valid: {e}")))?;
+        .map_err(|e| RelayRequestError::Transient(format!("invalid poll response: {e}")))?;
     let job_value = body.get("job").cloned().unwrap_or(Value::Null);
     if job_value.is_null() {
         return Ok(None);
     }
     let job: RelayJob = serde_json::from_value(job_value)
-        .map_err(|e| RelayRequestError::Transient(format!("job relay tidak valid: {e}")))?;
+        .map_err(|e| RelayRequestError::Transient(format!("invalid relay job: {e}")))?;
     if job.id.is_empty() || job.id.len() > 96 || job.tool.is_empty() || job.tool.len() > 96 {
         return Err(RelayRequestError::Transient(
-            "job relay memiliki id atau nama tool yang tidak valid".to_string(),
+            "relay job has an invalid id or tool name".to_string(),
+        ));
+    }
+    if job
+        .claude_account
+        .as_deref()
+        .is_some_and(|account| !matches!(account, "claude-1" | "claude-2" | "claude-3" | "claude-4"))
+    {
+        return Err(RelayRequestError::Transient(
+            "relay job has an invalid Claude account identity".to_string(),
         ));
     }
     Ok(Some(job))
@@ -271,7 +287,7 @@ async fn post_result_once(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| RelayRequestError::Transient(format!("kirim hasil gagal: {e}")))?;
+        .map_err(|e| RelayRequestError::Transient(format!("sending result failed: {e}")))?;
 
     let status = response.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -301,7 +317,7 @@ async fn post_result_with_retry(
             Ok(()) => return Ok(()),
             Err(RelayRequestError::Unauthorized) => return Err(RelayRequestError::Unauthorized),
             Err(RelayRequestError::Transient(message)) => {
-                tracing::warn!(job_id = %id, attempt, error = %message, "gagal mengirim hasil relay");
+                tracing::warn!(job_id = %id, attempt, error = %message, "failed to send relay result");
                 last_error = Some(RelayRequestError::Transient(message));
                 if attempt < 3 {
                     tokio::time::sleep(Duration::from_millis(300 * attempt)).await;
@@ -309,14 +325,18 @@ async fn post_result_with_retry(
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| RelayRequestError::Transient("kirim hasil gagal".to_string())))
+    Err(last_error
+        .unwrap_or_else(|| RelayRequestError::Transient("sending result failed".to_string())))
 }
 
 async fn execute_job(server: &IrisMcpServer, job: &RelayJob) -> JobOutcome {
     if !job.arguments.is_object() {
-        return JobOutcome::Failure("arguments harus berupa objek JSON".to_string());
+        return JobOutcome::Failure("arguments must be a JSON object".to_string());
     }
-    match server.call_tool(&job.tool, job.arguments.clone()).await {
+    match server
+        .call_tool_as(&job.tool, job.arguments.clone(), job.claude_account.as_deref())
+        .await
+    {
         Ok(output) if !output.is_error => JobOutcome::Success(output.value),
         Ok(output) => {
             let message = output
@@ -344,14 +364,14 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
     let Some(_instance) =
         iris_platform::try_acquire_single_instance("Local\\IrisBridgeRelayWorker")?
     else {
-        tracing::info!("worker relay lain sudah berjalan; proses ini keluar");
+        tracing::info!("another relay worker is already running; exiting this process");
         return Ok(());
     };
     let raw_url = url_override
         .or_else(|| std::env::var("IRIS_RELAY_URL").ok())
         .ok_or_else(|| {
             anyhow!(
-                "IRIS_RELAY_URL belum diset; contoh: iris-bridge relay https://iris-anda.vercel.app"
+                "IRIS_RELAY_URL is not set; example: iris-bridge relay https://your-project.vercel.app"
             )
         })?;
     let base_url = normalize_relay_url(&raw_url)?;
@@ -365,7 +385,7 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
     let client = Client::builder()
         .timeout(Duration::from_millis(http_timeout_ms))
         .build()
-        .context("membuat HTTP client untuk relay")?;
+        .context("creating HTTP client for relay")?;
     let server = IrisMcpServer::new(Arc::clone(&core));
     let control_pipe = format!("{}_relay", core.config().bridge.pipe_name);
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
@@ -386,7 +406,7 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
             })
             .await;
             if let Err(err) = result {
-                tracing::debug!(error = %err, "control pipe relay berhenti");
+                tracing::debug!(error = %err, "relay control pipe stopped");
             }
         });
     }
@@ -399,7 +419,7 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
         control_pipe = %control_pipe,
         idle_poll_ms = idle_ms,
         active_poll_ms = active_ms,
-        "Iris remote relay worker aktif (hanya koneksi keluar)"
+        "Iris remote relay worker active (outbound connections only)"
     );
 
     loop {
@@ -422,7 +442,7 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
                 let started = Instant::now();
                 let outcome = match recent.get(&job.id) {
                     Some(cached) => {
-                        tracing::info!(job_id = %job.id, tool = %job.tool, "mengirim ulang hasil relay dari cache");
+                        tracing::info!(job_id = %job.id, tool = %job.tool, "resending relay result from cache");
                         cached
                     }
                     None => {
@@ -439,19 +459,19 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
                             tool = %job.tool,
                             ok = matches!(outcome, JobOutcome::Success(_)),
                             elapsed_ms = started.elapsed().as_millis() as u64,
-                            "job relay selesai"
+                            "relay job finished"
                         );
                     }
                     Err(RelayRequestError::Unauthorized) => {
                         bail!(
-                            "server relay menolak token worker saat mengirim hasil (401/403). Pastikan IRIS_RELAY_WORKER_TOKEN sama dengan yang ada di Vercel."
+                            "relay server rejected the worker token while sending the result (401/403). Make sure IRIS_RELAY_WORKER_TOKEN matches the one in Vercel."
                         );
                     }
                     Err(RelayRequestError::Transient(message)) => {
                         tracing::error!(
                             job_id = %job.id,
                             error = %message,
-                            "hasil relay gagal dikirim setelah retry; akan memakai cache bila job diklaim ulang"
+                            "failed to send relay result after retries; will use cache if the job is claimed again"
                         );
                     }
                 }
@@ -469,7 +489,7 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
             }
             Err(RelayRequestError::Unauthorized) => {
                 bail!(
-                    "server relay menolak token worker (401/403). Pastikan IRIS_RELAY_WORKER_TOKEN sama dengan yang ada di Vercel."
+                    "relay server rejected the worker token (401/403). Make sure IRIS_RELAY_WORKER_TOKEN matches the one in Vercel."
                 );
             }
             Err(RelayRequestError::Transient(message)) => {
@@ -479,7 +499,7 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
                 tracing::warn!(
                     error = %message,
                     retry_in_ms = delay_ms,
-                    "poll relay gagal; mencoba lagi"
+                    "relay poll failed; retrying"
                 );
                 if wait_or_shutdown(delay_ms, &mut shutdown_rx).await {
                     break;
@@ -487,7 +507,7 @@ pub async fn run_relay(core: Arc<IrisCore>, url_override: Option<String>) -> Res
             }
         }
     }
-    tracing::info!("relay worker berhenti atas permintaan shutdown");
+    tracing::info!("relay worker stopped due to shutdown request");
     Ok(())
 }
 
@@ -538,5 +558,31 @@ mod tests {
         let text = "é".repeat(20);
         let truncated = truncate_chars(&text, 5);
         assert_eq!(truncated.chars().count(), 5);
+    }
+
+    #[test]
+    fn relay_job_decodes_verified_claude_identity_separately_from_arguments() {
+        let job: RelayJob = serde_json::from_value(json!({
+            "id": "job-1",
+            "tool": "append_message",
+            "arguments": { "conversation_id": "conv-1", "role": "user", "content": "hi" },
+            "claudeAccount": "claude-2",
+            "createdAt": 1_700_000_000_000i64,
+            "expiresAt": 1_700_000_005_000i64
+        }))
+        .unwrap();
+        assert_eq!(job.claude_account.as_deref(), Some("claude-2"));
+        assert!(job.arguments.get("_iris_identity").is_none());
+        assert_eq!(job.arguments["conversation_id"], "conv-1");
+
+        let legacy: RelayJob = serde_json::from_value(json!({
+            "id": "job-2",
+            "tool": "get_active_conversation",
+            "arguments": {},
+            "createdAt": 1,
+            "expiresAt": 2
+        }))
+        .unwrap();
+        assert_eq!(legacy.claude_account, None);
     }
 }

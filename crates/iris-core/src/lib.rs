@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use iris_common::{
-    Approval, BridgeEvent, Conversation, ConversationLink, EventStatus, IrisConfig, IrisPaths,
-    MemoryItem, MemoryScope, Message, PermissionAction, ProviderDescriptor, ProviderUsageSummary,
-    Role, ToolExecution, load_config, new_id, now_ms, paths, save_config,
+    Approval, BridgeEvent, ChatViewMode, Conversation, ConversationLink, EventStatus, IrisConfig,
+    IrisPaths, MemoryItem, MemoryScope, Message, PermissionAction, ProviderDescriptor,
+    ProviderUsageSummary, Role, ToolExecution, load_config, new_id, now_ms, paths, save_config,
 };
 use iris_database::Database;
 use iris_memory::MemoryService;
@@ -263,6 +263,12 @@ impl IrisCore {
         self.conversations.rename_conversation(id, title)
     }
 
+    /// Persist the chat display mode (combined / per-provider) for one
+    /// conversation. Presentation-only; provider context is never filtered.
+    pub fn set_chat_view_mode(&self, id: &str, mode: ChatViewMode) -> Result<Conversation> {
+        self.conversations.set_view_mode(id, mode)
+    }
+
     pub fn set_active_conversation(&self, id: &str) -> Result<()> {
         self.conversations.set_active_conversation(id)
     }
@@ -293,6 +299,53 @@ impl IrisCore {
 
     pub fn append_message(&self, new: NewMessage<'_>) -> Result<(Message, bool)> {
         self.conversations.append_message(new)
+    }
+
+    /// Append a message synced from a verified Claude-in-Chrome account. The
+    /// server assigns provider/account ids and rejects writes unless the chat is
+    /// currently shared to MCP.
+    pub fn append_claude_message(
+        &self,
+        account_id: &str,
+        conversation_id: &str,
+        role: Role,
+        content: &str,
+        idempotency_key: Option<&str>,
+    ) -> Result<(Message, bool)> {
+        self.conversations.append_claude_message(
+            account_id,
+            conversation_id,
+            role,
+            content,
+            idempotency_key,
+        )
+    }
+
+    /// Manually selected Chrome profile -> Claude 1-4 bindings.
+    pub fn claude_chrome_profiles(&self) -> Result<Vec<iris_common::ClaudeChromeProfileBinding>> {
+        Ok(self.db.list_claude_profile_bindings()?)
+    }
+
+    /// Confirm a manually selected Chrome profile for a Claude slot. Existing
+    /// slots and profiles cannot be rebound until the slot is removed.
+    pub fn confirm_claude_chrome_profile(
+        &self,
+        slot: u8,
+        profile_key: &str,
+        profile_name: &str,
+    ) -> Result<iris_common::ClaudeChromeProfileBinding> {
+        Ok(self
+            .db
+            .confirm_claude_profile_binding(slot, profile_key, profile_name)?)
+    }
+
+    /// Remove a Chrome profile binding from a Claude slot. Other slots keep
+    /// their numbers; the removed slot can be assigned a different profile.
+    pub fn remove_claude_chrome_profile(
+        &self,
+        slot: u8,
+    ) -> Result<Option<iris_common::ClaudeChromeProfileBinding>> {
+        Ok(self.db.remove_claude_profile_binding(slot)?)
     }
 
     pub fn link_conversation(
@@ -363,7 +416,7 @@ impl IrisCore {
     pub fn summarize_conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let messages = self.db.list_messages(conversation_id, None)?;
         if messages.is_empty() {
-            bail!("percakapan belum memiliki pesan untuk diringkas");
+            bail!("conversation has no messages to summarize yet");
         }
         let summary = extractive_summary(&messages, 2_000);
         self.conversations.update_summary(conversation_id, &summary)
@@ -437,14 +490,14 @@ impl IrisCore {
     pub fn store_provider_credential(&self, provider_id: &str, api_key: &str) -> Result<()> {
         let provider_id = provider_id.trim();
         if provider_id.is_empty() {
-            bail!("provider id tidak boleh kosong");
+            bail!("provider id must not be empty");
         }
         if self.providers.get(provider_id).is_none() {
-            bail!("provider tidak dikenal: {provider_id}");
+            bail!("unknown provider: {provider_id}");
         }
         let api_key = api_key.trim();
         if api_key.is_empty() {
-            bail!("API key tidak boleh kosong");
+            bail!("API key must not be empty");
         }
         self.credentials
             .set(&provider_api_key_entry(provider_id), api_key)?;
@@ -457,7 +510,7 @@ impl IrisCore {
     pub fn remove_provider_credential(&self, provider_id: &str) -> Result<()> {
         let provider_id = provider_id.trim();
         if provider_id.is_empty() {
-            bail!("provider id tidak boleh kosong");
+            bail!("provider id must not be empty");
         }
         self.credentials
             .delete(&provider_api_key_entry(provider_id))?;
@@ -507,17 +560,17 @@ impl IrisCore {
     ) -> Result<HandoffOutcome> {
         let target = target_provider_id.trim();
         if target.is_empty() || target == AUTO_PROVIDER_ID {
-            bail!("target provider harus provider konkret, bukan '{target}'");
+            bail!("target provider must be a concrete provider, not '{target}'");
         }
         let descriptor = self
             .providers
             .descriptors()
             .into_iter()
             .find(|d| d.id == target)
-            .ok_or_else(|| anyhow::anyhow!("provider tidak dikenal: {target}"))?;
+            .ok_or_else(|| anyhow::anyhow!("unknown provider: {target}"))?;
         if descriptor.status != "ready" {
             bail!(
-                "provider target belum siap: {} ({})",
+                "target provider is not ready yet: {} ({})",
                 descriptor.name,
                 descriptor.status
             );
@@ -583,10 +636,10 @@ impl IrisCore {
             let descriptor = descriptors
                 .iter()
                 .find(|d| d.id == pref)
-                .ok_or_else(|| anyhow::anyhow!("provider tidak dikenal: {pref}"))?;
+                .ok_or_else(|| anyhow::anyhow!("unknown provider: {pref}"))?;
             if descriptor.status != "ready" {
                 bail!(
-                    "provider preferensi belum siap: {} ({})",
+                    "preferred provider is not ready yet: {} ({})",
                     descriptor.name,
                     descriptor.status
                 );
@@ -599,7 +652,7 @@ impl IrisCore {
             });
         }
         if ready.is_empty() {
-            bail!("tidak ada provider siap; atur API key/CLI terlebih dahulu");
+            bail!("no provider ready; configure an API key/CLI first");
         }
         let hint = task_hint.unwrap_or_default().to_lowercase();
         let coding = [
@@ -668,15 +721,15 @@ impl IrisCore {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
         let (_, chosen) = scored
             .first()
-            .ok_or_else(|| anyhow::anyhow!("tidak ada provider siap"))?;
+            .ok_or_else(|| anyhow::anyhow!("no provider ready"))?;
         let reason = if coding && chosen.capabilities.iter().any(|c| c == "agent-runtime") {
-            "tugas coding diprioritaskan ke agent-runtime yang siap"
+            "coding task prioritized to a ready agent-runtime"
         } else if writing && chosen.capabilities.iter().any(|c| c == "usage") {
-            "tugas ringkasan/analisis diprioritaskan ke provider dengan usage"
+            "summary/analysis task prioritized to a provider with usage"
         } else if chosen.id == default_id {
-            "provider default siap"
+            "default provider ready"
         } else {
-            "provider siap dengan skor routing tertinggi"
+            "ready provider with the highest routing score"
         };
         Ok(ProviderSelection {
             provider_id: chosen.id.clone(),
@@ -700,11 +753,11 @@ impl IrisCore {
         depth: u8,
     ) -> Result<DelegationOutcome> {
         if depth > MAX_DELEGATION_DEPTH {
-            bail!("kedalaman delegasi melebihi batas {MAX_DELEGATION_DEPTH}");
+            bail!("delegation depth exceeds limit {MAX_DELEGATION_DEPTH}");
         }
         let task = task.trim();
         if task.is_empty() {
-            bail!("task tidak boleh kosong");
+            bail!("task must not be empty");
         }
         let parent = parent_conversation_id
             .map(str::trim)
@@ -771,10 +824,9 @@ impl IrisCore {
             } else {
                 provider_id.trim().to_string()
             };
-        let provider = self
-            .providers
-            .get(&resolved_provider_id)
-            .ok_or_else(|| anyhow::anyhow!("provider tidak dikenal: {resolved_provider_id}"))?;
+        if self.providers.get(&resolved_provider_id).is_none() {
+            bail!("unknown provider: {resolved_provider_id}");
+        }
         let conversation = self.conversations.get_conversation(conversation_id)?;
 
         let (user_message, _) = self.conversations.append_message(NewMessage {
@@ -796,6 +848,44 @@ impl IrisCore {
             }
         }
 
+        self.generate_reply(conversation_id, &resolved_provider_id, user_message, model)
+            .await
+    }
+
+    /// Retry the provider reply for the last user message without appending a
+    /// duplicate user message. Used by the inline "Try again" action after a
+    /// provider failure (the failed question is already stored).
+    pub async fn retry_reply(
+        &self,
+        conversation_id: &str,
+        model: Option<String>,
+    ) -> Result<SendMessageOutcome> {
+        let messages = self.messages(conversation_id, None)?;
+        let Some(last) = messages.last() else {
+            bail!("no user message to retry");
+        };
+        if last.role != Role::User {
+            bail!("the last message is not an unanswered user message");
+        }
+        let provider_id = last
+            .provider
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("last user message has no provider"))?;
+        self.generate_reply(conversation_id, &provider_id, last.clone(), model)
+            .await
+    }
+
+    async fn generate_reply(
+        &self,
+        conversation_id: &str,
+        resolved_provider_id: &str,
+        user_message: Message,
+        model: Option<String>,
+    ) -> Result<SendMessageOutcome> {
+        let provider = self
+            .providers
+            .get(resolved_provider_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown provider: {resolved_provider_id}"))?;
         let workspace_roots = self.tools.permissions().workspace_roots().to_vec();
         let mut request = self
             .context_builder
@@ -808,7 +898,7 @@ impl IrisCore {
             conversation_id,
             role: Role::Assistant,
             content: &response.content,
-            provider: Some(&resolved_provider_id),
+            provider: Some(resolved_provider_id),
             account_id: None,
             source: "provider",
             idempotency_key: None,
@@ -819,7 +909,7 @@ impl IrisCore {
             let completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64);
             let total_tokens = usage.get("total_tokens").and_then(Value::as_i64);
             let _ = self.db.insert_provider_usage(
-                &resolved_provider_id,
+                resolved_provider_id,
                 Some(conversation_id),
                 Some(&assistant_message.id),
                 response.model.as_deref(),
@@ -1046,6 +1136,222 @@ mod tests {
 
     fn open_core() -> IrisCore {
         open_core_with_store(Arc::new(InMemoryCredentialStore::default()))
+    }
+
+    #[test]
+    fn claude_sync_requires_shared_chat_verified_identity_and_idempotency() {
+        let core = open_core();
+        let conv = core.create_conversation("Shared target", "harness").unwrap();
+        let other = core.create_conversation("Other", "harness").unwrap();
+
+        let no_share = core.append_claude_message(
+            "claude-1",
+            &conv.id,
+            Role::User,
+            "hello",
+            Some("u-1"),
+        );
+        assert!(no_share.is_err());
+
+        core.set_active_conversation(&conv.id).unwrap();
+        let (user_message, created) = core
+            .append_claude_message("claude-1", &conv.id, Role::User, "hello", Some("u-1"))
+            .unwrap();
+        assert!(created);
+        assert_eq!(user_message.role, Role::User);
+        assert_eq!(user_message.provider.as_deref(), Some("claude-1"));
+        assert_eq!(user_message.account_id.as_deref(), Some("claude-1"));
+        assert_eq!(user_message.source, "claude_chrome");
+        assert_eq!(
+            user_message.idempotency_key.as_deref(),
+            Some("claude:claude-1:u-1")
+        );
+
+        // Retry with the same key returns the same message and does not enqueue another.
+        let before_events = core.event_counts().unwrap();
+        let (retry, created_again) = core
+            .append_claude_message("claude-1", &conv.id, Role::User, "hello", Some("u-1"))
+            .unwrap();
+        assert!(!created_again);
+        assert_eq!(retry.id, user_message.id);
+        assert_eq!(core.event_counts().unwrap(), before_events);
+        assert_eq!(core.messages(&conv.id, None).unwrap().len(), 1);
+
+        // Another account must not collide with the first account's idempotency namespace.
+        let (other_account, created_other) = core
+            .append_claude_message("claude-2", &conv.id, Role::Assistant, "hi", Some("u-1"))
+            .unwrap();
+        assert!(created_other);
+        assert_ne!(other_account.id, user_message.id);
+        assert_eq!(other_account.provider.as_deref(), Some("claude-2"));
+
+        let (answer, created_answer) = core
+            .append_claude_message(
+                "claude-1",
+                &conv.id,
+                Role::Assistant,
+                "final answer",
+                Some("a-1"),
+            )
+            .unwrap();
+        assert!(created_answer);
+        assert_eq!(answer.role, Role::Assistant);
+
+        // Invalid identity/role/content/key are rejected.
+        assert!(
+            core.append_claude_message("claude-9", &conv.id, Role::User, "x", Some("k"))
+                .is_err()
+        );
+        assert!(
+            core.append_claude_message("claude-1", &conv.id, Role::System, "x", Some("k"))
+                .is_err()
+        );
+        assert!(
+            core.append_claude_message("claude-1", &conv.id, Role::User, "   ", Some("k"))
+                .is_err()
+        );
+        assert!(
+            core.append_claude_message("claude-1", &conv.id, Role::User, "x", None)
+                .is_err()
+        );
+
+        // A different shared chat is the only accepted target while it is active.
+        core.set_active_conversation(&other.id).unwrap();
+        assert!(
+            core.append_claude_message("claude-1", &conv.id, Role::User, "x", Some("u-2"))
+                .is_err()
+        );
+        core.append_claude_message("claude-1", &other.id, Role::User, "there", Some("u-3"))
+            .unwrap();
+
+        // Once sharing is turned off, even a retry of an old key is rejected.
+        core.clear_active_conversation().unwrap();
+        let after_unshare = core.append_claude_message(
+            "claude-1",
+            &other.id,
+            Role::User,
+            "after unshare",
+            Some("u-4"),
+        );
+        assert!(after_unshare.is_err());
+        assert!(
+            core.append_claude_message("claude-1", &conv.id, Role::User, "hello", Some("u-1"))
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[test]
+    fn claude_chrome_profile_bindings_survive_restarts() {
+        let paths = temp_paths();
+        let make_core = || {
+            let mut config = iris_common::default_config(&paths);
+            config.providers.openai_api_key_env =
+                format!("IRIS_TEST_UNSET_OPENAI_{}", iris_common::new_id("e"));
+            config.providers.gemini_api_key_env =
+                format!("IRIS_TEST_UNSET_GEMINI_{}", iris_common::new_id("e"));
+            IrisCore::open_with_config_and_credentials(
+                paths.clone(),
+                config,
+                Arc::new(InMemoryCredentialStore::default()),
+            )
+            .unwrap()
+        };
+        let core = make_core();
+        let first = core
+            .confirm_claude_chrome_profile(1, "Default", "Main Profile")
+            .unwrap();
+        assert_eq!(first.slot, 1);
+        core.confirm_claude_chrome_profile(2, "Profile 7", "Work Profile")
+            .unwrap();
+        assert!(
+            core.confirm_claude_chrome_profile(1, "Profile 9", "Other")
+                .is_err()
+        );
+        let duplicate = core
+            .confirm_claude_chrome_profile(3, "Default", "Reuse")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            duplicate.contains("already used by Claude 1"),
+            "unexpected error: {duplicate}"
+        );
+        assert!(
+            core.confirm_claude_chrome_profile(5, "Profile 5", "Bad slot")
+                .is_err()
+        );
+        drop(core);
+
+        let reopened = make_core();
+        let bindings = reopened.claude_chrome_profiles().unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].slot, 1);
+        assert_eq!(bindings[0].profile_key, "Default");
+        assert_eq!(bindings[0].profile_name, "Main Profile");
+        assert_eq!(bindings[1].slot, 2);
+        assert_eq!(bindings[1].profile_key, "Profile 7");
+        let _ = std::fs::remove_dir_all(reopened.data_dir());
+    }
+
+    #[test]
+    fn removing_claude_chrome_profile_frees_slot_without_shifting_other_numbers() {
+        let paths = temp_paths();
+        let make_core = || {
+            let mut config = iris_common::default_config(&paths);
+            config.providers.openai_api_key_env =
+                format!("IRIS_TEST_UNSET_OPENAI_{}", iris_common::new_id("e"));
+            config.providers.gemini_api_key_env =
+                format!("IRIS_TEST_UNSET_GEMINI_{}", iris_common::new_id("e"));
+            IrisCore::open_with_config_and_credentials(
+                paths.clone(),
+                config,
+                Arc::new(InMemoryCredentialStore::default()),
+            )
+            .unwrap()
+        };
+        let core = make_core();
+        core.confirm_claude_chrome_profile(1, "Default", "Main")
+            .unwrap();
+        core.confirm_claude_chrome_profile(2, "Profile 7", "Work")
+            .unwrap();
+        core.confirm_claude_chrome_profile(3, "Profile 8", "Three")
+            .unwrap();
+        let removed = core.remove_claude_chrome_profile(2).unwrap().unwrap();
+        assert_eq!(removed.profile_key, "Profile 7");
+        assert!(core.remove_claude_chrome_profile(2).unwrap().is_none());
+        assert!(core.remove_claude_chrome_profile(5).is_err());
+        let bindings = core.claude_chrome_profiles().unwrap();
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|b| (b.slot, b.profile_key.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, "Default"), (3, "Profile 8")]
+        );
+        // The freed slot number is reused and the removed profile can be
+        // assigned again without shifting Claude 1 or Claude 3.
+        core.confirm_claude_chrome_profile(2, "Profile 7", "Work")
+            .unwrap();
+        drop(core);
+
+        let reopened = make_core();
+        reopened.remove_claude_chrome_profile(2).unwrap();
+        reopened
+            .confirm_claude_chrome_profile(2, "Profile 9", "Replacement")
+            .unwrap();
+        let bindings = reopened.claude_chrome_profiles().unwrap();
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|b| (b.slot, b.profile_key.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, "Default"),
+                (2, "Profile 9"),
+                (3, "Profile 8"),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(reopened.data_dir());
     }
 
     #[tokio::test]
@@ -1406,7 +1712,7 @@ mod tests {
             .unwrap();
         let summary = core.summarize_conversation(&conv.id).unwrap();
         let summary_text = summary.summary.unwrap_or_default();
-        assert!(summary_text.contains("Ringkasan"));
+        assert!(summary_text.contains("Summary"));
         assert!(summary_text.contains("pesan unik pertama"));
         assert!(
             core.search_conversations("Alpha", 10)
@@ -1483,7 +1789,7 @@ mod tests {
             .select_provider(Some("tolong ringkas laporan ini"), None)
             .unwrap();
         assert_eq!(writing.provider_id, "openai-compatible");
-        assert!(writing.reason.contains("ringkasan"));
+        assert!(writing.reason.contains("summary"));
 
         let conv = core.create_conversation("Handoff", "harness").unwrap();
         core.send_message(&conv.id, "iris-echo", "awal", None)
@@ -1507,6 +1813,96 @@ mod tests {
         for event in events {
             let _ = core.complete_event(&event.id);
         }
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[tokio::test]
+    async fn chat_view_mode_persists_per_conversation() {
+        let core = open_core();
+        let first = core.create_conversation("First", "harness").unwrap();
+        let second = core.create_conversation("Second", "harness").unwrap();
+        assert_eq!(first.view_mode, ChatViewMode::Combined);
+        let updated = core
+            .set_chat_view_mode(&first.id, ChatViewMode::PerProvider)
+            .unwrap();
+        assert_eq!(updated.view_mode, ChatViewMode::PerProvider);
+        assert_eq!(
+            core.get_conversation(&first.id).unwrap().view_mode,
+            ChatViewMode::PerProvider
+        );
+        assert_eq!(
+            core.get_conversation(&second.id).unwrap().view_mode,
+            ChatViewMode::Combined
+        );
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[tokio::test]
+    async fn retry_reply_reuses_failed_user_message() {
+        let core = open_core();
+        let conv = core.create_conversation("Retry", "harness").unwrap();
+        let (user, _) = core
+            .append_message(iris_orchestrator::NewMessage {
+                conversation_id: &conv.id,
+                role: Role::User,
+                content: "pertanyaan gagal",
+                provider: Some("iris-echo"),
+                account_id: None,
+                source: "harness",
+                idempotency_key: None,
+            })
+            .unwrap();
+        let outcome = core.retry_reply(&conv.id, None).await.unwrap();
+        assert_eq!(outcome.user_message.id, user.id);
+        assert_eq!(
+            outcome.assistant_message.provider.as_deref(),
+            Some("iris-echo")
+        );
+        assert!(outcome.response.content.contains("pertanyaan gagal"));
+        let messages = core.messages(&conv.id, None).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.iter().filter(|m| m.role == Role::User).count(), 1);
+        assert!(core.retry_reply(&conv.id, None).await.is_err());
+        assert_eq!(core.messages(&conv.id, None).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(core.data_dir());
+    }
+
+    #[tokio::test]
+    async fn providers_read_history_from_other_providers() {
+        let core = open_core();
+        let conv = core
+            .create_conversation("Shared context", "harness")
+            .unwrap();
+        core.append_message(iris_orchestrator::NewMessage {
+            conversation_id: &conv.id,
+            role: Role::User,
+            content: "pertanyaan untuk opencode",
+            provider: Some("opencode"),
+            account_id: None,
+            source: "harness",
+            idempotency_key: None,
+        })
+        .unwrap();
+        core.append_message(iris_orchestrator::NewMessage {
+            conversation_id: &conv.id,
+            role: Role::Assistant,
+            content: "jawaban dari opencode",
+            provider: Some("opencode"),
+            account_id: None,
+            source: "provider",
+            idempotency_key: None,
+        })
+        .unwrap();
+        let outcome = core
+            .send_message(&conv.id, "iris-echo", "apa kata provider lain?", None)
+            .await
+            .unwrap();
+        assert!(
+            outcome.response.content.contains("received 3 messages"),
+            "echo should see messages from other providers: {}",
+            outcome.response.content
+        );
+        assert_eq!(outcome.user_message.provider.as_deref(), Some("iris-echo"));
         let _ = std::fs::remove_dir_all(core.data_dir());
     }
 }
